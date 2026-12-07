@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Python test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest pytest-asyncio pytest-homeassistant-custom-component ruff aioresponses
+
+      - name: Run Ruff lint and format check
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Validate frontend card JS syntax
+        run: node --check custom_components/au_grocery_compare/frontend/au-grocery-compare-card.js
+
+      - name: Run pytest suite
+        run: pytest -v

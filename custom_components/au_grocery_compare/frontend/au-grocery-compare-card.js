@@ -1,0 +1,1873 @@
+/**
+ * AU Grocery Compare — Custom Lovelace Dashboard Card
+ * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
+ */
+
+const CARD_VERSION = "0.1.0";
+
+const STORE_META = {
+  woolworths: {
+    id: "woolworths",
+    label: "Woolworths",
+    short: "Woolies",
+    accent: "#178841",
+    soft: "rgba(23, 136, 65, 0.14)",
+  },
+  coles: {
+    id: "coles",
+    label: "Coles",
+    short: "Coles",
+    accent: "#e01a22",
+    soft: "rgba(224, 26, 34, 0.14)",
+  },
+  aldi: {
+    id: "aldi",
+    label: "ALDI",
+    short: "ALDI",
+    accent: "#0046ad",
+    soft: "rgba(0, 70, 173, 0.14)",
+  },
+};
+
+const ALL_STORE_IDS = ["woolworths", "coles", "aldi"];
+
+export function escapeHtml(value) {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+export function formatAud(amount) {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return "$0.00";
+  return `$${num.toFixed(2)}`;
+}
+
+export function getSpecialLabel(candidate) {
+  if (!candidate || !candidate.on_special) return "";
+  const price = Number(candidate.price_aud);
+  const was = Number(candidate.was_price_aud);
+  if (Number.isFinite(was) && was > 0 && Number.isFinite(price) && price <= was * 0.52) {
+    return "HALF PRICE";
+  }
+  return "SPECIAL";
+}
+
+export function itemEffectiveStore(item) {
+  if (item.bought) {
+    return item.bought_store || item.selected_store || null;
+  }
+  return item.selected_store || null;
+}
+
+export function computeShopProgress(items, storeFilter = "all") {
+  let boughtCount = 0;
+  let totalCount = 0;
+  let inTrolleyAud = 0;
+  let leftAud = 0;
+
+  for (const item of items || []) {
+    const store = itemEffectiveStore(item);
+    if (storeFilter !== "all" && store !== storeFilter) {
+      continue;
+    }
+    totalCount += 1;
+    const qty = Math.max(1, Number(item.quantity || 1));
+    const cand = store && item.matches ? item.matches[store] : null;
+    const lineTotal = cand ? Number(cand.price_aud || 0) * qty : 0;
+
+    if (item.bought) {
+      boughtCount += 1;
+      inTrolleyAud += lineTotal;
+    } else {
+      leftAud += lineTotal;
+    }
+  }
+
+  return {
+    boughtCount,
+    totalCount,
+    inTrolleyAud: Math.round(inTrolleyAud * 100) / 100,
+    leftAud: Math.round(leftAud * 100) / 100,
+  };
+}
+
+export function computeRunnerUpDelta(item, winningStore, enabledStores) {
+  if (!item || !winningStore || !item.matches || !item.matches[winningStore]) {
+    return null;
+  }
+  const qty = Math.max(1, Number(item.quantity || 1));
+  const winTotal = Number(item.matches[winningStore].price_aud) * qty;
+
+  let runnerUp = null;
+  let runnerTotal = Infinity;
+  for (const store of enabledStores || ALL_STORE_IDS) {
+    if (store === winningStore) continue;
+    const cand = item.matches[store];
+    if (!cand) continue;
+    const total = Number(cand.price_aud) * qty;
+    if (total < runnerTotal) {
+      runnerTotal = total;
+      runnerUp = store;
+    }
+  }
+
+  if (!runnerUp || !Number.isFinite(runnerTotal)) return null;
+  const diffAud = Math.round((runnerTotal - winTotal) * 100) / 100;
+  return { runnerUp, diffAud };
+}
+
+function statusPillMeta(status) {
+  if (status === "degraded") {
+    return { label: "Degraded", cls: "pill-degraded" };
+  }
+  if (status === "cached") {
+    return { label: "Cached", cls: "pill-cached" };
+  }
+  return { label: "Live", cls: "pill-ok" };
+}
+
+class AuGroceryCompareCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+    this._hass = null;
+    this._state = null;
+    this._unsub = null;
+    this._subscribed = false;
+    this._activeTab = "shop"; // shop | by_store | compare
+    this._storeFilter = "all"; // all | woolworths | coles | aldi
+    this._boughtExpanded = false;
+    this._healthOpen = false;
+    this._swapSheet = null; // { uid, retailer } | null
+    this._refreshing = false;
+    this._errorMessage = "";
+    this._draftName = "";
+  }
+
+  static getStubConfig() {
+    return {
+      title: "AU Grocery Compare",
+    };
+  }
+
+  setConfig(config) {
+    this._config = config || {};
+    this._render();
+  }
+
+  getCardSize() {
+    const count = this._state?.items?.length || 4;
+    return Math.min(12, Math.max(5, Math.ceil(count * 0.8) + 4));
+  }
+
+  set hass(hass) {
+    const firstAttach = !this._hass && Boolean(hass);
+    this._hass = hass;
+    if (firstAttach || (!this._subscribed && hass?.connection)) {
+      this._subscribe();
+    }
+  }
+
+  connectedCallback() {
+    if (this._hass?.connection && !this._subscribed) {
+      this._subscribe();
+    }
+  }
+
+  disconnectedCallback() {
+    if (typeof this._unsub === "function") {
+      this._unsub();
+    }
+    this._unsub = null;
+    this._subscribed = false;
+  }
+
+  async _subscribe() {
+    if (!this._hass?.connection || this._subscribed) return;
+    this._subscribed = true;
+    try {
+      const msg = { type: "au_grocery_compare/subscribe" };
+      if (this._config.entry_id) {
+        msg.entry_id = this._config.entry_id;
+      }
+      this._unsub = await this._hass.connection.subscribeMessage((payload) => {
+        this._state = payload;
+        this._errorMessage = "";
+        this._render();
+      }, msg);
+    } catch (err) {
+      this._subscribed = false;
+      this._errorMessage = err?.message || "Unable to connect to AU Grocery Compare.";
+      this._render();
+    }
+  }
+
+  async _callWs(type, extra = {}) {
+    if (!this._hass?.connection) return null;
+    const msg = { type, ...extra };
+    if (this._config.entry_id) {
+      msg.entry_id = this._config.entry_id;
+    }
+    try {
+      this._errorMessage = "";
+      return await this._hass.connection.sendMessagePromise(msg);
+    } catch (err) {
+      this._errorMessage = err?.message || "Action failed.";
+      this._render();
+      return null;
+    }
+  }
+
+  async _handleAddItem() {
+    const input = this.shadowRoot.querySelector("#quick-add-input");
+    const name = (input ? input.value : this._draftName).trim();
+    if (!name) return;
+    this._draftName = "";
+    if (input) input.value = "";
+    await this._callWs("au_grocery_compare/add_item", { name, quantity: 1 });
+  }
+
+  async _handleRefresh() {
+    this._refreshing = true;
+    this._render();
+    await this._callWs("au_grocery_compare/refresh", { force: true });
+    this._refreshing = false;
+    this._render();
+  }
+
+  async _handleToggleBought(uid, bought, boughtStore = null) {
+    await this._callWs("au_grocery_compare/toggle_bought", {
+      uid,
+      bought,
+      bought_store: boughtStore,
+    });
+  }
+
+  async _handleQuantityDelta(uid, currentQty, delta) {
+    const nextQty = Math.max(1, Math.min(99, Number(currentQty || 1) + delta));
+    if (nextQty === currentQty) return;
+    await this._callWs("au_grocery_compare/update_item", { uid, quantity: nextQty });
+  }
+
+  async _handleStoreOverride(uid, store) {
+    await this._callWs("au_grocery_compare/update_item", {
+      uid,
+      selected_store: store,
+    });
+  }
+
+  async _handleRemoveItem(uid) {
+    await this._callWs("au_grocery_compare/remove_item", { uid });
+  }
+
+  async _handleClearBought() {
+    const store = this._storeFilter === "all" ? null : this._storeFilter;
+    await this._callWs("au_grocery_compare/clear_bought", { store });
+  }
+
+  async _handleSelectCandidate(uid, retailer, productId, pin) {
+    await this._callWs("au_grocery_compare/select_candidate", {
+      uid,
+      retailer,
+      product_id: productId,
+      pin,
+    });
+    this._swapSheet = null;
+    this._render();
+  }
+
+  async _handleUnpin(normalizedQuery, retailer) {
+    await this._callWs("au_grocery_compare/unpin_match", {
+      normalized_query: normalizedQuery,
+      retailer,
+    });
+    this._render();
+  }
+
+  _bindEvents() {
+    const root = this.shadowRoot;
+    if (!root) return;
+
+    const form = root.querySelector("#quick-add-form");
+    if (form) {
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        this._handleAddItem();
+      });
+    }
+
+    const input = root.querySelector("#quick-add-input");
+    if (input) {
+      input.addEventListener("input", (e) => {
+        this._draftName = e.target.value;
+      });
+    }
+
+    const refreshBtn = root.querySelector("#btn-refresh");
+    if (refreshBtn) {
+      refreshBtn.addEventListener("click", () => this._handleRefresh());
+    }
+
+    const healthBtn = root.querySelector("#btn-health");
+    if (healthBtn) {
+      healthBtn.addEventListener("click", () => {
+        this._healthOpen = !this._healthOpen;
+        this._render();
+      });
+    }
+
+    for (const tabBtn of root.querySelectorAll("[data-tab]")) {
+      tabBtn.addEventListener("click", () => {
+        this._activeTab = tabBtn.dataset.tab;
+        this._render();
+      });
+    }
+
+    for (const pill of root.querySelectorAll("[data-store-filter]")) {
+      pill.addEventListener("click", () => {
+        this._storeFilter = pill.dataset.storeFilter;
+        this._render();
+      });
+    }
+
+    for (const btn of root.querySelectorAll("[data-toggle-bought]")) {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.toggleBought;
+        const nextBought = btn.dataset.nextBought === "true";
+        const store = btn.dataset.boughtStore || null;
+        this._handleToggleBought(uid, nextBought, store);
+      });
+    }
+
+    for (const btn of root.querySelectorAll("[data-qty-uid]")) {
+      btn.addEventListener("click", () => {
+        this._handleQuantityDelta(
+          btn.dataset.qtyUid,
+          Number(btn.dataset.qtyCurrent),
+          Number(btn.dataset.qtyDelta)
+        );
+      });
+    }
+
+    for (const btn of root.querySelectorAll("[data-remove-uid]")) {
+      btn.addEventListener("click", () => {
+        this._handleRemoveItem(btn.dataset.removeUid);
+      });
+    }
+
+    const toggleBoughtSection = root.querySelector("#btn-toggle-in-basket");
+    if (toggleBoughtSection) {
+      toggleBoughtSection.addEventListener("click", () => {
+        this._boughtExpanded = !this._boughtExpanded;
+        this._render();
+      });
+    }
+
+    const clearBoughtBtn = root.querySelector("#btn-clear-bought");
+    if (clearBoughtBtn) {
+      clearBoughtBtn.addEventListener("click", () => this._handleClearBought());
+    }
+
+    for (const btn of root.querySelectorAll("[data-override-uid]")) {
+      btn.addEventListener("click", () => {
+        const uid = btn.dataset.overrideUid;
+        const store = btn.dataset.overrideStore;
+        this._handleStoreOverride(uid, store === "auto" ? "" : store);
+      });
+    }
+
+    for (const btn of root.querySelectorAll("[data-open-swap-uid]")) {
+      btn.addEventListener("click", () => {
+        this._swapSheet = {
+          uid: btn.dataset.openSwapUid,
+          retailer: btn.dataset.openSwapRetailer,
+        };
+        this._render();
+      });
+    }
+
+    const backdrop = root.querySelector("#sheet-backdrop");
+    if (backdrop) {
+      backdrop.addEventListener("click", (e) => {
+        if (e.target === backdrop) {
+          this._swapSheet = null;
+          this._render();
+        }
+      });
+    }
+
+    const closeSheetBtn = root.querySelector("#btn-close-sheet");
+    if (closeSheetBtn) {
+      closeSheetBtn.addEventListener("click", () => {
+        this._swapSheet = null;
+        this._render();
+      });
+    }
+
+    for (const btn of root.querySelectorAll("[data-pick-candidate]")) {
+      btn.addEventListener("click", () => {
+        this._handleSelectCandidate(
+          btn.dataset.pickUid,
+          btn.dataset.pickRetailer,
+          btn.dataset.pickCandidate,
+          btn.dataset.pickPin === "true"
+        );
+      });
+    }
+
+    const unpinBtn = root.querySelector("[data-unpin-query]");
+    if (unpinBtn) {
+      unpinBtn.addEventListener("click", () => {
+        this._handleUnpin(unpinBtn.dataset.unpinQuery, unpinBtn.dataset.unpinRetailer);
+      });
+    }
+  }
+
+  _renderProviderPopover(state) {
+    if (!this._healthOpen) return "";
+    const health = state.provider_health || {};
+    const rows = ALL_STORE_IDS.map((id) => {
+      const meta = STORE_META[id];
+      const h = health[id] || { status: "ok", source: "direct" };
+      const errHtml = h.last_error
+        ? `<div class="health-err">${escapeHtml(h.last_error)}</div>`
+        : "";
+      return `
+        <div class="health-row">
+          <div class="health-left">
+            <span class="store-dot" style="background:${meta.accent}"></span>
+            <strong>${meta.label}</strong>
+            <span class="meta-chip">${escapeHtml(h.source || "direct")}</span>
+          </div>
+          <span class="status-tag status-${escapeHtml(h.status || "ok")}">${escapeHtml(
+        h.status || "ok"
+      )}</span>
+          ${errHtml}
+        </div>
+      `;
+    }).join("");
+
+    return `
+      <div class="health-popover">
+        <div class="health-title">Provider Health · Postcode ${escapeHtml(state.postcode)}</div>
+        ${rows}
+      </div>
+    `;
+  }
+
+  _renderSummaryStrip(state) {
+    const summary = state.summary || {};
+    const enabled = state.enabled_stores || ALL_STORE_IDS;
+    const splitTotal = Number(summary.split_total_aud || 0);
+    const savings = Number(summary.potential_savings_aud || 0);
+    const activeCount = Number(summary.total_active_items || 0);
+    const bestSingle = summary.best_single_store
+      ? STORE_META[summary.best_single_store]?.short || summary.best_single_store
+      : null;
+
+    const savingsBadge =
+      savings > 0.009
+        ? `<span class="save-pill">Save ${formatAud(savings)}${
+            bestSingle ? ` vs ${escapeHtml(bestSingle)}` : ""
+          }</span>`
+        : `<span class="save-pill save-neutral">${
+            activeCount > 0 ? "Best price matched" : "List empty"
+          }</span>`;
+
+    const storeTiles = enabled
+      .map((id) => {
+        const meta = STORE_META[id] || { label: id, short: id, accent: "#666" };
+        const total = summary.store_totals_aud?.[id] ?? 0;
+        const matched = summary.store_matched_counts?.[id] ?? 0;
+        const isBest = summary.best_single_store === id;
+        return `
+          <div class="store-summary-tile ${isBest ? "tile-best" : ""}" style="--store-accent:${meta.accent}">
+            <div class="tile-head">
+              <span class="store-dot" style="background:${meta.accent}"></span>
+              <span>${meta.short}</span>
+            </div>
+            <div class="tile-price">${formatAud(total)}</div>
+            <div class="tile-sub">${matched}/${activeCount} matched</div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `
+      <div class="summary-strip">
+        <div class="split-hero">
+          <div class="hero-label">Split Basket</div>
+          <div class="hero-price">${formatAud(splitTotal)}</div>
+          ${savingsBadge}
+        </div>
+        <div class="store-tiles">${storeTiles}</div>
+      </div>
+    `;
+  }
+
+  _renderShopView(state) {
+    const items = state.items || [];
+    const enabled = state.enabled_stores || ALL_STORE_IDS;
+
+    const filterPills = [
+      { id: "all", label: "All", accent: "var(--primary-color, #03a9f4)" },
+      ...enabled.map((id) => STORE_META[id] || { id, label: id, accent: "#666" }),
+    ]
+      .map((f) => {
+        const count = items.filter((it) => {
+          if (it.bought) return false;
+          const st = itemEffectiveStore(it);
+          return f.id === "all" || st === f.id;
+        }).length;
+        const active = this._storeFilter === f.id ? "active" : "";
+        return `
+          <button type="button" class="filter-pill ${active}" data-store-filter="${f.id}" style="--pill-accent:${f.accent}">
+            ${f.id !== "all" ? `<span class="store-dot" style="background:${f.accent}"></span>` : ""}
+            <span>${escapeHtml(f.label)}</span>
+            <span class="pill-count">${count}</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    const progress = computeShopProgress(items, this._storeFilter);
+    const pct = progress.totalCount > 0 ? Math.round((progress.boughtCount / progress.totalCount) * 100) : 0;
+
+    const filtered = items.filter((item) => {
+      if (this._storeFilter === "all") return true;
+      return itemEffectiveStore(item) === this._storeFilter;
+    });
+    const remaining = filtered.filter((i) => !i.bought);
+    const bought = filtered.filter((i) => i.bought);
+
+    const remainingHtml = remaining.length
+      ? remaining.map((item) => this._renderShopRow(item, false, enabled)).join("")
+      : `<div class="empty-state">${
+          items.length === 0
+            ? "Add your first grocery item above to compare Woolworths, Coles, and ALDI prices."
+            : "All items for this store are in your basket."
+        }</div>`;
+
+    const boughtSection = bought.length
+      ? `
+        <div class="in-basket-section">
+          <div class="in-basket-header">
+            <button type="button" id="btn-toggle-in-basket" class="collapse-btn">
+              <span>${this._boughtExpanded ? "▾" : "▸"} In Basket (${bought.length})</span>
+            </button>
+            <button type="button" id="btn-clear-bought" class="clear-bought-btn">
+              Clear bought${this._storeFilter !== "all" ? ` (${STORE_META[this._storeFilter]?.short || this._storeFilter})` : ""}
+            </button>
+          </div>
+          ${
+            this._boughtExpanded
+              ? `<div class="in-basket-list">${bought
+                  .map((item) => this._renderShopRow(item, true, enabled))
+                  .join("")}</div>`
+              : ""
+          }
+        </div>
+      `
+      : "";
+
+    return `
+      <div class="shop-view">
+        <div class="filter-bar">${filterPills}</div>
+        <div class="progress-card">
+          <div class="progress-text">
+            <strong>${progress.boughtCount} / ${progress.totalCount} in basket</strong>
+            <span>· ${formatAud(progress.inTrolleyAud)} in trolley · ${formatAud(progress.leftAud)} left</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        </div>
+        <div class="shop-list">${remainingHtml}</div>
+        ${boughtSection}
+      </div>
+    `;
+  }
+
+  _renderShopRow(item, isBought, enabled) {
+    const store = itemEffectiveStore(item);
+    const meta = store ? STORE_META[store] : null;
+    const cand = store && item.matches ? item.matches[store] : null;
+    const qty = Math.max(1, Number(item.quantity || 1));
+    const linePrice = cand ? formatAud(Number(cand.price_aud) * qty) : "—";
+    const special = getSpecialLabel(cand);
+    const isPinned = store && item.pinned && item.pinned[store];
+    const swapStore = store || enabled[0] || "woolworths";
+
+    return `
+      <div class="shop-row ${isBought ? "row-bought" : ""}" style="--row-accent:${meta ? meta.accent : "var(--divider-color)"}">
+        <button
+          type="button"
+          class="touch-check ${isBought ? "checked" : ""}"
+          aria-label="${isBought ? "Undo bought" : "Mark bought"}"
+          data-toggle-bought="${escapeHtml(item.uid)}"
+          data-next-bought="${isBought ? "false" : "true"}"
+          data-bought-store="${escapeHtml(store || "")}"
+        >
+          <span class="check-circle">${isBought ? "✓" : ""}</span>
+        </button>
+
+        <div class="row-main">
+          <div class="row-title-line">
+            <span class="item-name">${escapeHtml(item.name)}</span>
+            ${
+              meta
+                ? `<span class="store-badge" style="background:${meta.soft};color:${meta.accent}">${meta.short}</span>`
+                : `<span class="store-badge badge-unmatched">Unmatched</span>`
+            }
+            ${special ? `<span class="special-badge">${special}</span>` : ""}
+            ${isPinned ? `<span class="pin-badge" title="Pinned SKU">PIN</span>` : ""}
+          </div>
+          <div class="row-sub">
+            ${
+              cand
+                ? `${escapeHtml(cand.name)}${
+                    cand.unit_price_display ? ` · ${escapeHtml(cand.unit_price_display)}` : ""
+                  }${cand.source === "cache" ? " · Cached" : ""}`
+                : "No live match yet — tap swap or refresh"
+            }
+          </div>
+        </div>
+
+        <div class="row-right">
+          <div class="row-price">${linePrice}</div>
+          ${
+            !isBought
+              ? `
+            <div class="row-actions">
+              <div class="qty-stepper">
+                <button type="button" class="mini-btn" data-qty-uid="${escapeHtml(item.uid)}" data-qty-current="${qty}" data-qty-delta="-1">−</button>
+                <span class="qty-val">${qty}</span>
+                <button type="button" class="mini-btn" data-qty-uid="${escapeHtml(item.uid)}" data-qty-current="${qty}" data-qty-delta="1">+</button>
+              </div>
+              <button
+                type="button"
+                class="icon-btn"
+                title="Swap or pin product"
+                data-open-swap-uid="${escapeHtml(item.uid)}"
+                data-open-swap-retailer="${escapeHtml(swapStore)}"
+              >⇄</button>
+              <button type="button" class="icon-btn icon-danger" title="Remove item" data-remove-uid="${escapeHtml(item.uid)}">✕</button>
+            </div>
+          `
+              : `<span class="undo-hint">Tap ✓ to undo</span>`
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  _renderByStoreView(state) {
+    const activeItems = (state.items || []).filter((i) => !i.bought);
+    const enabled = state.enabled_stores || ALL_STORE_IDS;
+
+    if (!activeItems.length) {
+      return `<div class="empty-state">No active items to plan. Add groceries above to group them by cheapest store.</div>`;
+    }
+
+    const buckets = new Map();
+    for (const id of enabled) buckets.set(id, []);
+    buckets.set("unmatched", []);
+
+    for (const item of activeItems) {
+      const store = itemEffectiveStore(item);
+      if (store && buckets.has(store)) {
+        buckets.get(store).push(item);
+      } else {
+        buckets.get("unmatched").push(item);
+      }
+    }
+
+    const sections = [];
+    for (const [bucketId, list] of buckets.entries()) {
+      if (!list.length) continue;
+      const isUnmatched = bucketId === "unmatched";
+      const meta = isUnmatched
+        ? { label: "Unmatched", accent: "#757575", soft: "rgba(128,128,128,0.14)" }
+        : STORE_META[bucketId] || { label: bucketId, accent: "#666", soft: "rgba(100,100,100,0.14)" };
+
+      const subtotal = list.reduce((acc, item) => {
+        const cand = !isUnmatched && item.matches ? item.matches[bucketId] : null;
+        return acc + (cand ? Number(cand.price_aud) * Math.max(1, Number(item.quantity || 1)) : 0);
+      }, 0);
+
+      const rowsHtml = list
+        .map((item) => {
+          const cand = !isUnmatched && item.matches ? item.matches[bucketId] : null;
+          const qty = Math.max(1, Number(item.quantity || 1));
+          const delta = !isUnmatched ? computeRunnerUpDelta(item, bucketId, enabled) : null;
+          const deltaHtml =
+            delta && delta.diffAud > 0
+              ? `<span class="delta-chip">−${formatAud(delta.diffAud)} vs ${escapeHtml(
+                  STORE_META[delta.runnerUp]?.label || delta.runnerUp
+                )}</span>`
+              : delta && delta.diffAud < 0
+              ? `<span class="delta-chip delta-over">+${formatAud(Math.abs(delta.diffAud))} vs ${escapeHtml(
+                  STORE_META[delta.runnerUp]?.label || delta.runnerUp
+                )}</span>`
+              : "";
+
+          const overridePills = enabled
+            .map((sid) => {
+              const sMeta = STORE_META[sid];
+              const hasMatch = Boolean(item.matches?.[sid]);
+              const isCurrent = bucketId === sid;
+              return `
+                <button
+                  type="button"
+                  class="override-pill ${isCurrent ? "current" : ""}"
+                  style="--pill-accent:${sMeta.accent}"
+                  data-override-uid="${escapeHtml(item.uid)}"
+                  data-override-store="${sid}"
+                  ${!hasMatch && !isCurrent ? 'title="No online match yet"' : ""}
+                >${sMeta.short}${hasMatch ? ` ${formatAud(item.matches[sid].price_aud * qty)}` : ""}</button>
+              `;
+            })
+            .join("");
+
+          const autoReset = item.manual_store_override
+            ? `<button type="button" class="override-pill" data-override-uid="${escapeHtml(
+                item.uid
+              )}" data-override-store="auto">Auto</button>`
+            : "";
+
+          return `
+            <div class="plan-row">
+              <div class="plan-top">
+                <div>
+                  <div class="item-name">${escapeHtml(item.name)}${qty > 1 ? ` ×${qty}` : ""}</div>
+                  <div class="row-sub">${
+                    cand
+                      ? `${escapeHtml(cand.name)}${
+                          cand.unit_price_display ? ` · ${escapeHtml(cand.unit_price_display)}` : ""
+                        }`
+                      : "Not matched online"
+                  }</div>
+                </div>
+                <div class="plan-price-col">
+                  <div class="row-price">${cand ? formatAud(cand.price_aud * qty) : "—"}</div>
+                  ${deltaHtml}
+                </div>
+              </div>
+              <div class="override-bar">
+                <span class="override-label">Buy at:</span>
+                ${overridePills}
+                ${autoReset}
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+
+      sections.push(`
+        <div class="bucket-card" style="--bucket-accent:${meta.accent}">
+          <div class="bucket-header">
+            <div class="bucket-title">
+              <span class="store-dot" style="background:${meta.accent}"></span>
+              <strong>${escapeHtml(meta.label)}</strong>
+              <span class="pill-count">${list.length}</span>
+            </div>
+            <div class="bucket-subtotal">${isUnmatched ? "—" : formatAud(subtotal)}</div>
+          </div>
+          <div class="bucket-rows">${rowsHtml}</div>
+        </div>
+      `);
+    }
+
+    return `<div class="by-store-view">${sections.join("")}</div>`;
+  }
+
+  _renderCompareView(state) {
+    const activeItems = (state.items || []).filter((i) => !i.bought);
+    const enabled = state.enabled_stores || ALL_STORE_IDS;
+
+    if (!activeItems.length) {
+      return `<div class="empty-state">Add items to compare side-by-side prices across Woolworths, Coles, and ALDI.</div>`;
+    }
+
+    const cards = activeItems
+      .map((item) => {
+        const qty = Math.max(1, Number(item.quantity || 1));
+        const winner = itemEffectiveStore(item);
+        const cells = enabled
+          .map((storeId) => {
+            const meta = STORE_META[storeId];
+            const cand = item.matches?.[storeId] || null;
+            const isWin = winner === storeId && Boolean(cand);
+            const isPinned = Boolean(item.pinned?.[storeId]);
+            const special = getSpecialLabel(cand);
+
+            if (!cand) {
+              return `
+                <button
+                  type="button"
+                  class="compare-cell cell-empty"
+                  data-open-swap-uid="${escapeHtml(item.uid)}"
+                  data-open-swap-retailer="${storeId}"
+                >
+                  <div class="cell-store"><span class="store-dot" style="background:${meta.accent}"></span>${meta.short}</div>
+                  <div class="cell-missing">Not listed online</div>
+                </button>
+              `;
+            }
+
+            return `
+              <button
+                type="button"
+                class="compare-cell ${isWin ? "cell-winner" : ""}"
+                style="--cell-accent:${meta.accent};--cell-soft:${meta.soft}"
+                data-open-swap-uid="${escapeHtml(item.uid)}"
+                data-open-swap-retailer="${storeId}"
+              >
+                <div class="cell-store">
+                  <span><span class="store-dot" style="background:${meta.accent}"></span>${meta.short}</span>
+                  ${isPinned ? `<span class="pin-badge">PIN</span>` : ""}
+                </div>
+                <div class="cell-price">
+                  ${formatAud(cand.price_aud)}
+                  ${
+                    cand.was_price_aud
+                      ? `<span class="was-price">${formatAud(cand.was_price_aud)}</span>`
+                      : ""
+                  }
+                </div>
+                <div class="cell-unit">${escapeHtml(cand.unit_price_display || cand.pack_size_text || "")}</div>
+                <div class="cell-name">${escapeHtml(cand.name)}</div>
+                <div class="cell-badges">
+                  ${special ? `<span class="special-badge">${special}</span>` : ""}
+                  ${cand.source === "cache" ? `<span class="cache-badge">Cached</span>` : ""}
+                  ${isWin ? `<span class="win-badge">Best</span>` : ""}
+                </div>
+              </button>
+            `;
+          })
+          .join("");
+
+        return `
+          <div class="compare-item-card">
+            <div class="compare-item-head">
+              <strong>${escapeHtml(item.name)}</strong>
+              <span class="compare-hint">${qty > 1 ? `Qty ${qty} · ` : ""}Tap any store to swap or pin</span>
+            </div>
+            <div class="compare-grid" style="grid-template-columns:repeat(${enabled.length}, minmax(0, 1fr))">
+              ${cells}
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    return `<div class="compare-view">${cards}</div>`;
+  }
+
+  _renderSwapSheet(state) {
+    if (!this._swapSheet) return "";
+    const { uid, retailer } = this._swapSheet;
+    const item = (state.items || []).find((i) => i.uid === uid);
+    if (!item) return "";
+
+    const meta = STORE_META[retailer] || { label: retailer, accent: "#666" };
+    const candidates = item.candidates?.[retailer] || [];
+    const currentId = item.matches?.[retailer]?.product_id || null;
+    const pinnedId = item.pinned?.[retailer] || null;
+
+    const listHtml = candidates.length
+      ? candidates
+          .map((cand) => {
+            const isCurrent = cand.product_id === currentId;
+            const isPinned = cand.product_id === pinnedId;
+            const special = getSpecialLabel(cand);
+            const imgHtml = cand.image_url
+              ? `<img class="cand-img" src="${escapeHtml(cand.image_url)}" alt="" loading="lazy" />`
+              : `<div class="cand-img cand-img-placeholder">${meta.short[0]}</div>`;
+
+            return `
+              <div class="cand-row ${isCurrent ? "cand-current" : ""}">
+                ${imgHtml}
+                <div class="cand-info">
+                  <div class="cand-name">${escapeHtml(cand.name)}</div>
+                  <div class="cand-meta">
+                    <strong>${formatAud(cand.price_aud)}</strong>
+                    ${cand.was_price_aud ? `<span class="was-price">${formatAud(cand.was_price_aud)}</span>` : ""}
+                    ${cand.unit_price_display ? `· ${escapeHtml(cand.unit_price_display)}` : ""}
+                    ${cand.pack_size_text ? `· ${escapeHtml(cand.pack_size_text)}` : ""}
+                  </div>
+                  <div class="cand-tags">
+                    ${special ? `<span class="special-badge">${special}</span>` : ""}
+                    ${!cand.in_stock ? `<span class="oos-badge">Out of stock</span>` : ""}
+                    ${isPinned ? `<span class="pin-badge">Pinned</span>` : ""}
+                  </div>
+                </div>
+                <div class="cand-actions">
+                  <button
+                    type="button"
+                    class="sheet-btn"
+                    data-pick-uid="${escapeHtml(item.uid)}"
+                    data-pick-retailer="${escapeHtml(retailer)}"
+                    data-pick-candidate="${escapeHtml(cand.product_id)}"
+                    data-pick-pin="false"
+                  >Use this trip</button>
+                  <button
+                    type="button"
+                    class="sheet-btn sheet-btn-primary"
+                    data-pick-uid="${escapeHtml(item.uid)}"
+                    data-pick-retailer="${escapeHtml(retailer)}"
+                    data-pick-candidate="${escapeHtml(cand.product_id)}"
+                    data-pick-pin="true"
+                  >Pin for future lists</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="empty-state">No online candidates cached for ${escapeHtml(meta.label)} yet. Try refreshing prices.</div>`;
+
+    const unpinHtml = pinnedId
+      ? `<button type="button" class="unpin-btn" data-unpin-query="${escapeHtml(
+          item.normalized_query
+        )}" data-unpin-retailer="${escapeHtml(retailer)}">Remove permanent pin</button>`
+      : "";
+
+    return `
+      <div class="sheet-backdrop" id="sheet-backdrop">
+        <div class="sheet-dialog" role="dialog" aria-modal="true">
+          <div class="sheet-header">
+            <div>
+              <div class="sheet-eyebrow" style="color:${meta.accent}">${escapeHtml(meta.label)} · Swap &amp; Pin</div>
+              <div class="sheet-title">${escapeHtml(item.name)}</div>
+            </div>
+            <button type="button" id="btn-close-sheet" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          ${unpinHtml}
+          <div class="sheet-body">${listHtml}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+    const state = this._state;
+    const title = this._config.title || state?.list_name || "AU Grocery Compare";
+    const healthMeta = statusPillMeta(state?.overall_provider_status || "ok");
+
+    let bodyHtml = `<div class="empty-state">Connecting to AU Grocery Compare…</div>`;
+    if (state) {
+      if (this._activeTab === "shop") {
+        bodyHtml = this._renderShopView(state);
+      } else if (this._activeTab === "by_store") {
+        bodyHtml = this._renderByStoreView(state);
+      } else {
+        bodyHtml = this._renderCompareView(state);
+      }
+    }
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+          font-family: var(--paper-font-body1_-_font-family, Roboto, system-ui, sans-serif);
+          color: var(--primary-text-color);
+        }
+        ha-card {
+          background: var(--card-background-color, #fff);
+          border-radius: var(--ha-card-border-radius, 16px);
+          border: 1px solid var(--ha-card-border-color, var(--divider-color, rgba(128,128,128,0.2)));
+          padding: 16px;
+          position: relative;
+          overflow: hidden;
+          box-sizing: border-box;
+        }
+        .header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          margin-bottom: 12px;
+        }
+        .title-block {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-width: 0;
+        }
+        .card-title {
+          font-size: 1.15rem;
+          font-weight: 700;
+          letter-spacing: -0.01em;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .header-controls {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex-shrink: 0;
+        }
+        .status-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: var(--secondary-background-color, rgba(128,128,128,0.08));
+          color: var(--primary-text-color);
+          border-radius: 999px;
+          padding: 5px 10px;
+          font-size: 0.78rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .status-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          display: inline-block;
+        }
+        .pill-ok .status-dot { background: #178841; }
+        .pill-cached .status-dot { background: #f59e0b; }
+        .pill-degraded .status-dot { background: #e01a22; }
+        .refresh-btn {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: var(--secondary-background-color, rgba(128,128,128,0.08));
+          color: var(--primary-text-color);
+          border-radius: 10px;
+          width: 34px;
+          height: 34px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          font-size: 1rem;
+        }
+        .refresh-btn.spinning { opacity: 0.6; }
+        .quick-add {
+          display: flex;
+          gap: 8px;
+          margin-bottom: 12px;
+        }
+        .quick-add input {
+          flex: 1;
+          min-width: 0;
+          padding: 11px 14px;
+          border-radius: 12px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          background: var(--primary-background-color, rgba(128,128,128,0.06));
+          color: var(--primary-text-color);
+          font-size: 0.95rem;
+          outline: none;
+        }
+        .quick-add input:focus {
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .add-btn {
+          background: var(--primary-color, #03a9f4);
+          color: var(--text-primary-color, #fff);
+          border: none;
+          border-radius: 12px;
+          padding: 0 16px;
+          font-weight: 700;
+          font-size: 0.92rem;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .error-banner {
+          background: rgba(224, 26, 34, 0.14);
+          color: #e01a22;
+          padding: 8px 12px;
+          border-radius: 10px;
+          font-size: 0.85rem;
+          margin-bottom: 10px;
+        }
+        .health-popover {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: var(--secondary-background-color, rgba(128,128,128,0.08));
+          border-radius: 12px;
+          padding: 10px 12px;
+          margin-bottom: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .health-title {
+          font-size: 0.78rem;
+          font-weight: 700;
+          color: var(--secondary-text-color);
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+        }
+        .health-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          font-size: 0.85rem;
+        }
+        .health-left {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .meta-chip {
+          font-size: 0.72rem;
+          padding: 2px 6px;
+          border-radius: 999px;
+          background: var(--card-background-color);
+          color: var(--secondary-text-color);
+        }
+        .status-tag {
+          font-size: 0.74rem;
+          font-weight: 700;
+          text-transform: uppercase;
+          padding: 2px 8px;
+          border-radius: 999px;
+        }
+        .status-ok { background: rgba(23, 136, 65, 0.18); color: #178841; }
+        .status-cached { background: rgba(245, 158, 11, 0.2); color: #d97706; }
+        .status-blocked, .status-rate_limited, .status-error { background: rgba(224, 26, 34, 0.16); color: #e01a22; }
+        .status-disabled { background: rgba(128,128,128,0.2); color: var(--secondary-text-color); }
+        .health-err {
+          width: 100%;
+          font-size: 0.78rem;
+          color: var(--secondary-text-color);
+        }
+        .summary-strip {
+          display: grid;
+          grid-template-columns: minmax(135px, 1.15fr) 2fr;
+          gap: 10px;
+          margin-bottom: 14px;
+        }
+        @media (max-width: 560px) {
+          .summary-strip { grid-template-columns: 1fr; }
+        }
+        .split-hero {
+          background: linear-gradient(135deg, rgba(23, 136, 65, 0.14), rgba(0, 70, 173, 0.12));
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+          border-radius: 14px;
+          padding: 12px;
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          gap: 4px;
+        }
+        .hero-label {
+          font-size: 0.74rem;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--secondary-text-color);
+        }
+        .hero-price {
+          font-size: 1.55rem;
+          font-weight: 800;
+          letter-spacing: -0.02em;
+        }
+        .save-pill {
+          align-self: flex-start;
+          background: #178841;
+          color: #fff;
+          font-size: 0.75rem;
+          font-weight: 700;
+          padding: 3px 9px;
+          border-radius: 999px;
+        }
+        .save-neutral {
+          background: var(--secondary-background-color, rgba(128,128,128,0.16));
+          color: var(--secondary-text-color);
+        }
+        .store-tiles {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+          gap: 8px;
+        }
+        .store-summary-tile {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+          background: var(--secondary-background-color, rgba(128,128,128,0.06));
+          border-radius: 12px;
+          padding: 9px 10px;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+        }
+        .store-summary-tile.tile-best {
+          border-color: var(--store-accent);
+        }
+        .tile-head {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          font-size: 0.76rem;
+          font-weight: 700;
+          color: var(--secondary-text-color);
+        }
+        .tile-price {
+          font-size: 1.05rem;
+          font-weight: 800;
+        }
+        .tile-sub {
+          font-size: 0.72rem;
+          color: var(--secondary-text-color);
+        }
+        .store-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          display: inline-block;
+          flex-shrink: 0;
+        }
+        .tabs {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          background: var(--secondary-background-color, rgba(128,128,128,0.1));
+          border-radius: 12px;
+          padding: 4px;
+          gap: 4px;
+          margin-bottom: 14px;
+        }
+        .tab-btn {
+          border: none;
+          background: transparent;
+          color: var(--secondary-text-color);
+          padding: 9px 8px;
+          border-radius: 9px;
+          font-weight: 700;
+          font-size: 0.88rem;
+          cursor: pointer;
+        }
+        .tab-btn.active {
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color);
+          box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
+        }
+        .filter-bar {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin-bottom: 10px;
+        }
+        .filter-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: transparent;
+          color: var(--primary-text-color);
+          border-radius: 999px;
+          padding: 6px 12px;
+          font-size: 0.82rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .filter-pill.active {
+          border-color: var(--pill-accent);
+          background: var(--secondary-background-color, rgba(128,128,128,0.14));
+          font-weight: 700;
+        }
+        .pill-count {
+          font-size: 0.72rem;
+          padding: 1px 6px;
+          border-radius: 999px;
+          background: rgba(128,128,128,0.16);
+        }
+        .progress-card {
+          background: var(--secondary-background-color, rgba(128,128,128,0.08));
+          border-radius: 12px;
+          padding: 10px 12px;
+          margin-bottom: 12px;
+        }
+        .progress-text {
+          font-size: 0.84rem;
+          display: flex;
+          flex-wrap: wrap;
+          gap: 4px;
+          margin-bottom: 7px;
+        }
+        .progress-track {
+          height: 6px;
+          border-radius: 999px;
+          background: var(--divider-color, rgba(128,128,128,0.2));
+          overflow: hidden;
+        }
+        .progress-fill {
+          height: 100%;
+          background: #178841;
+          border-radius: 999px;
+          transition: width 0.2s ease;
+        }
+        .shop-list, .in-basket-list {
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .shop-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          min-height: 58px;
+          padding: 8px 10px 8px 6px;
+          border-radius: 13px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+          border-left: 4px solid var(--row-accent);
+          background: var(--card-background-color);
+        }
+        .shop-row.row-bought {
+          opacity: 0.68;
+          border-left-color: var(--divider-color);
+        }
+        .shop-row.row-bought .item-name {
+          text-decoration: line-through;
+        }
+        .touch-check {
+          width: 44px;
+          height: 44px;
+          flex-shrink: 0;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border: none;
+          background: transparent;
+          cursor: pointer;
+          padding: 0;
+        }
+        .check-circle {
+          width: 26px;
+          height: 26px;
+          border-radius: 50%;
+          border: 2px solid var(--secondary-text-color);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 0.9rem;
+          font-weight: 800;
+          color: #fff;
+        }
+        .touch-check.checked .check-circle {
+          background: #178841;
+          border-color: #178841;
+        }
+        .row-main {
+          flex: 1;
+          min-width: 0;
+        }
+        .row-title-line {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 5px;
+        }
+        .item-name {
+          font-weight: 700;
+          font-size: 0.95rem;
+        }
+        .row-sub {
+          font-size: 0.78rem;
+          color: var(--secondary-text-color);
+          margin-top: 2px;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .store-badge {
+          font-size: 0.7rem;
+          font-weight: 700;
+          padding: 2px 7px;
+          border-radius: 999px;
+        }
+        .badge-unmatched {
+          background: rgba(128,128,128,0.16);
+          color: var(--secondary-text-color);
+        }
+        .special-badge {
+          font-size: 0.66rem;
+          font-weight: 800;
+          background: #facc15;
+          color: #111827;
+          padding: 2px 6px;
+          border-radius: 6px;
+          letter-spacing: 0.02em;
+        }
+        .pin-badge {
+          font-size: 0.66rem;
+          font-weight: 800;
+          background: rgba(3, 169, 244, 0.16);
+          color: var(--primary-color, #0284c7);
+          padding: 2px 6px;
+          border-radius: 6px;
+        }
+        .cache-badge {
+          font-size: 0.66rem;
+          font-weight: 700;
+          background: rgba(245, 158, 11, 0.2);
+          color: #d97706;
+          padding: 2px 6px;
+          border-radius: 6px;
+        }
+        .win-badge {
+          font-size: 0.66rem;
+          font-weight: 800;
+          background: #178841;
+          color: #fff;
+          padding: 2px 6px;
+          border-radius: 6px;
+        }
+        .oos-badge {
+          font-size: 0.66rem;
+          font-weight: 700;
+          background: rgba(224, 26, 34, 0.16);
+          color: #e01a22;
+          padding: 2px 6px;
+          border-radius: 6px;
+        }
+        .row-right {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .row-price {
+          font-size: 1rem;
+          font-weight: 800;
+        }
+        .row-actions {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .qty-stepper {
+          display: inline-flex;
+          align-items: center;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          border-radius: 8px;
+          overflow: hidden;
+        }
+        .mini-btn {
+          border: none;
+          background: transparent;
+          color: var(--primary-text-color);
+          width: 24px;
+          height: 24px;
+          cursor: pointer;
+          font-weight: 700;
+        }
+        .qty-val {
+          font-size: 0.78rem;
+          font-weight: 700;
+          padding: 0 5px;
+        }
+        .icon-btn {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: transparent;
+          color: var(--primary-text-color);
+          border-radius: 8px;
+          width: 28px;
+          height: 28px;
+          cursor: pointer;
+          font-size: 0.85rem;
+        }
+        .icon-danger:hover { color: #e01a22; border-color: #e01a22; }
+        .undo-hint {
+          font-size: 0.72rem;
+          color: var(--secondary-text-color);
+        }
+        .in-basket-section {
+          margin-top: 14px;
+          padding-top: 12px;
+          border-top: 1px dashed var(--divider-color, rgba(128,128,128,0.3));
+        }
+        .in-basket-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          margin-bottom: 8px;
+        }
+        .collapse-btn {
+          border: none;
+          background: transparent;
+          color: var(--secondary-text-color);
+          font-weight: 700;
+          font-size: 0.86rem;
+          cursor: pointer;
+          padding: 4px 0;
+        }
+        .clear-bought-btn {
+          border: 1px solid rgba(224, 26, 34, 0.4);
+          background: rgba(224, 26, 34, 0.1);
+          color: #e01a22;
+          border-radius: 999px;
+          padding: 5px 12px;
+          font-size: 0.78rem;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .by-store-view, .compare-view {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .bucket-card {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.22));
+          border-top: 3px solid var(--bucket-accent);
+          border-radius: 13px;
+          overflow: hidden;
+        }
+        .bucket-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 10px 12px;
+          background: var(--secondary-background-color, rgba(128,128,128,0.08));
+        }
+        .bucket-title {
+          display: flex;
+          align-items: center;
+          gap: 7px;
+        }
+        .bucket-subtotal {
+          font-weight: 800;
+          font-size: 1rem;
+        }
+        .bucket-rows {
+          display: flex;
+          flex-direction: column;
+        }
+        .plan-row {
+          padding: 10px 12px;
+          border-top: 1px solid var(--divider-color, rgba(128,128,128,0.16));
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .plan-top {
+          display: flex;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .plan-price-col {
+          text-align: right;
+          flex-shrink: 0;
+        }
+        .delta-chip {
+          display: inline-block;
+          font-size: 0.72rem;
+          font-weight: 700;
+          color: #178841;
+        }
+        .delta-over {
+          color: #d97706;
+        }
+        .override-bar {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 6px;
+        }
+        .override-label {
+          font-size: 0.74rem;
+          color: var(--secondary-text-color);
+        }
+        .override-pill {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: transparent;
+          color: var(--primary-text-color);
+          border-radius: 999px;
+          padding: 3px 9px;
+          font-size: 0.74rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .override-pill.current {
+          border-color: var(--pill-accent);
+          background: var(--secondary-background-color);
+          font-weight: 700;
+        }
+        .compare-item-card {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.22));
+          border-radius: 13px;
+          padding: 11px;
+        }
+        .compare-item-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: baseline;
+          gap: 8px;
+          margin-bottom: 8px;
+        }
+        .compare-hint {
+          font-size: 0.72rem;
+          color: var(--secondary-text-color);
+        }
+        .compare-grid {
+          display: grid;
+          gap: 8px;
+        }
+        .compare-cell {
+          text-align: left;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.22));
+          background: var(--secondary-background-color, rgba(128,128,128,0.05));
+          color: var(--primary-text-color);
+          border-radius: 11px;
+          padding: 9px;
+          cursor: pointer;
+          display: flex;
+          flex-direction: column;
+          gap: 3px;
+        }
+        .compare-cell.cell-winner {
+          border-color: var(--cell-accent);
+          background: var(--cell-soft);
+        }
+        .cell-store {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 0.74rem;
+          font-weight: 700;
+          color: var(--secondary-text-color);
+        }
+        .cell-store span:first-child {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+        }
+        .cell-price {
+          font-size: 1.05rem;
+          font-weight: 800;
+        }
+        .was-price {
+          font-size: 0.76rem;
+          text-decoration: line-through;
+          color: var(--secondary-text-color);
+          font-weight: 500;
+          margin-left: 4px;
+        }
+        .cell-unit {
+          font-size: 0.74rem;
+          color: var(--secondary-text-color);
+        }
+        .cell-name {
+          font-size: 0.75rem;
+          line-height: 1.25;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+        }
+        .cell-missing {
+          font-size: 0.78rem;
+          color: var(--secondary-text-color);
+          margin-top: 6px;
+        }
+        .cell-badges {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 4px;
+          margin-top: 2px;
+        }
+        .empty-state {
+          text-align: center;
+          padding: 24px 12px;
+          color: var(--secondary-text-color);
+          font-size: 0.9rem;
+        }
+        .sheet-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(0, 0, 0, 0.52);
+          display: flex;
+          align-items: flex-end;
+          justify-content: center;
+          z-index: 999;
+          padding: 12px;
+        }
+        @media (min-width: 640px) {
+          .sheet-backdrop { align-items: center; }
+        }
+        .sheet-dialog {
+          width: 100%;
+          max-width: 520px;
+          max-height: 82vh;
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color);
+          border-radius: 18px;
+          padding: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          overflow: hidden;
+          box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+        }
+        .sheet-header {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 10px;
+        }
+        .sheet-eyebrow {
+          font-size: 0.76rem;
+          font-weight: 800;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+        }
+        .sheet-title {
+          font-size: 1.08rem;
+          font-weight: 800;
+        }
+        .sheet-body {
+          overflow-y: auto;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .cand-row {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 10px;
+          padding: 10px;
+          border-radius: 12px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.22));
+        }
+        .cand-row.cand-current {
+          border-color: var(--primary-color, #03a9f4);
+          background: var(--secondary-background-color, rgba(128,128,128,0.08));
+        }
+        .cand-img {
+          width: 48px;
+          height: 48px;
+          border-radius: 8px;
+          object-fit: contain;
+          background: #fff;
+          flex-shrink: 0;
+        }
+        .cand-img-placeholder {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          font-weight: 800;
+          color: var(--secondary-text-color);
+          background: var(--secondary-background-color);
+        }
+        .cand-info {
+          flex: 1;
+          min-width: 170px;
+        }
+        .cand-name {
+          font-weight: 700;
+          font-size: 0.88rem;
+        }
+        .cand-meta {
+          font-size: 0.8rem;
+          color: var(--secondary-text-color);
+          margin-top: 2px;
+        }
+        .cand-tags {
+          display: flex;
+          gap: 5px;
+          margin-top: 4px;
+        }
+        .cand-actions {
+          display: flex;
+          gap: 6px;
+          width: 100%;
+          justify-content: flex-end;
+        }
+        .sheet-btn {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          background: transparent;
+          color: var(--primary-text-color);
+          border-radius: 9px;
+          padding: 7px 11px;
+          font-size: 0.8rem;
+          font-weight: 700;
+          cursor: pointer;
+        }
+        .sheet-btn-primary {
+          background: var(--primary-color, #03a9f4);
+          color: var(--text-primary-color, #fff);
+          border-color: transparent;
+        }
+        .unpin-btn {
+          align-self: flex-start;
+          border: 1px solid rgba(224, 26, 34, 0.35);
+          background: transparent;
+          color: #e01a22;
+          border-radius: 8px;
+          padding: 5px 10px;
+          font-size: 0.78rem;
+          font-weight: 700;
+          cursor: pointer;
+        }
+      </style>
+
+      <ha-card>
+        <div class="header">
+          <div class="title-block">
+            <span class="card-title">${escapeHtml(title)}</span>
+          </div>
+          <div class="header-controls">
+            <button type="button" id="btn-health" class="status-pill ${healthMeta.cls}" title="Provider health & freshness">
+              <span class="status-dot"></span>
+              <span>${healthMeta.label}</span>
+            </button>
+            <button type="button" id="btn-refresh" class="refresh-btn ${this._refreshing ? "spinning" : ""}" title="Refresh prices">
+              ↻
+            </button>
+          </div>
+        </div>
+
+        <form id="quick-add-form" class="quick-add">
+          <input
+            id="quick-add-input"
+            type="text"
+            placeholder="+ Add item, e.g. full cream milk 2L"
+            value="${escapeHtml(this._draftName)}"
+            autocomplete="off"
+          />
+          <button type="submit" class="add-btn">Add</button>
+        </form>
+
+        ${this._errorMessage ? `<div class="error-banner">${escapeHtml(this._errorMessage)}</div>` : ""}
+        ${state ? this._renderProviderPopover(state) : ""}
+        ${state ? this._renderSummaryStrip(state) : ""}
+
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab-btn ${this._activeTab === "shop" ? "active" : ""}" data-tab="shop">Shop</button>
+          <button type="button" class="tab-btn ${this._activeTab === "by_store" ? "active" : ""}" data-tab="by_store">By Store</button>
+          <button type="button" class="tab-btn ${this._activeTab === "compare" ? "active" : ""}" data-tab="compare">Compare</button>
+        </div>
+
+        ${bodyHtml}
+        ${state ? this._renderSwapSheet(state) : ""}
+      </ha-card>
+    `;
+
+    this._bindEvents();
+  }
+}
+
+if (!customElements.get("au-grocery-compare-card")) {
+  customElements.define("au-grocery-compare-card", AuGroceryCompareCard);
+}
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === "au-grocery-compare-card")) {
+  window.customCards.push({
+    type: "au-grocery-compare-card",
+    name: "AU Grocery Compare",
+    description:
+      "Compare Woolworths, Coles, and ALDI AU grocery prices and check off items in-store.",
+    preview: true,
+    documentationURL: "https://github.com/luizbon/ha-au-grocery-compare",
+  });
+}
+
+export { AuGroceryCompareCard, CARD_VERSION };

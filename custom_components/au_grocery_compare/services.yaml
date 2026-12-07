@@ -1,0 +1,74 @@
+refresh_prices:
+  name: Refresh grocery prices
+  description: Fetch updated Woolworths, Coles, and ALDI prices for active shopping list items.
+  fields:
+    force:
+      name: Force live refresh
+      description: Bypass fresh price cache entries and re-query retailers immediately.
+      default: false
+      selector:
+        boolean: {}
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when running multiple grocery lists.
+      selector:
+        text: {}
+
+clear_bought:
+  name: Clear bought items
+  description: Remove bought items from the shopping list while preserving pinned SKU preferences.
+  fields:
+    store:
+      name: Store filter
+      description: Optional store to clear bought items for; leave blank to clear all stores.
+      selector:
+        select:
+          options:
+            - label: Woolworths
+              value: woolworths
+            - label: Coles
+              value: coles
+            - label: ALDI
+              value: aldi
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when running multiple grocery lists.
+      selector:
+        text: {}
+
+pin_product:
+  name: Pin product SKU
+  description: Pin a specific retailer product ID for a grocery item query across future trips.
+  fields:
+    query:
+      name: Item query
+      description: Grocery item name (for example, "Full Cream Milk 2L").
+      required: true
+      example: "Full Cream Milk 2L"
+      selector:
+        text: {}
+    retailer:
+      name: Retailer
+      description: Supermarket chain to pin this SKU for.
+      required: true
+      selector:
+        select:
+          options:
+            - label: Woolworths
+              value: woolworths
+            - label: Coles
+              value: coles
+            - label: ALDI
+              value: aldi
+    product_id:
+      name: Product ID
+      description: Retailer stockcode or SKU to pin.
+      required: true
+      example: "888140"
+      selector:
+        text: {}
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when running multiple grocery lists.
+      selector:
+        text: {}

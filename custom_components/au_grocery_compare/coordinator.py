@@ -1,0 +1,670 @@
+"""Coordinator for AU Grocery Compare."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+from .const import (
+    BYO_MODE_FALLBACK,
+    BYO_MODE_NONE,
+    BYO_MODE_OVERRIDE,
+    CONF_BYO_ALDI_MODE,
+    CONF_BYO_COLES_MODE,
+    CONF_BYO_ENABLED,
+    CONF_BYO_TOKEN,
+    CONF_BYO_URL,
+    CONF_BYO_WOOLWORTHS_MODE,
+    CONF_CACHE_TTL_HOURS,
+    CONF_ENABLED_STORES,
+    CONF_LIST_NAME,
+    CONF_MAX_CANDIDATES,
+    CONF_POSTCODE,
+    CONF_RANKING_MODE,
+    CONF_STALE_FALLBACK_DAYS,
+    CONF_THROTTLE_SECONDS,
+    DEFAULT_CACHE_TTL_HOURS,
+    DEFAULT_DEBOUNCE_SECONDS,
+    DEFAULT_ENABLED_STORES,
+    DEFAULT_LIST_NAME,
+    DEFAULT_MAX_CANDIDATES,
+    DEFAULT_POSTCODE,
+    DEFAULT_RANKING_MODE,
+    DEFAULT_STALE_FALLBACK_DAYS,
+    DEFAULT_THROTTLE_SECONDS,
+    DOMAIN,
+)
+from .matcher import normalize_query, rank_candidates
+from .models import (
+    ALL_RETAILERS,
+    BasketSummary,
+    GroceryItem,
+    ProductCandidate,
+    ProviderHealth,
+    RetailerId,
+)
+from .optimizer import optimize_basket
+from .providers import (
+    AldiProvider,
+    ByoRestProvider,
+    ColesProvider,
+    PriceProvider,
+    ProviderResult,
+    RetailerThrottler,
+    WoolworthsProvider,
+)
+from .storage import GroceryStore
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
+    """Coordinates shopping list state, debounced lookups, caching, and basket optimization."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.entry = entry
+        self.store = GroceryStore(hass, entry.entry_id)
+        self.summary = BasketSummary()
+        self.provider_health: dict[RetailerId, ProviderHealth] = {
+            r: ProviderHealth(retailer=r, status="ok") for r in ALL_RETAILERS
+        }
+        self._ws_listeners: list[Callable[[dict[str, Any]], None]] = []
+        self._debounce_handle: asyncio.TimerHandle | None = None
+        self._pending_lookup_uids: set[str] = set()
+        self._lookup_lock = asyncio.Lock()
+
+        self._throttlers: dict[RetailerId, RetailerThrottler] = {}
+        self._rebuild_throttlers()
+
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=f"{DOMAIN}_{entry.entry_id}",
+            update_interval=timedelta(hours=max(1, self.cache_ttl_hours)),
+        )
+
+    def _get_opt(self, key: str, default: Any) -> Any:
+        if key in self.entry.options:
+            return self.entry.options[key]
+        if key in self.entry.data:
+            return self.entry.data[key]
+        return default
+
+    @property
+    def list_name(self) -> str:
+        """Configured shopping list display name."""
+        return str(self._get_opt(CONF_LIST_NAME, self.entry.title or DEFAULT_LIST_NAME))
+
+    @property
+    def postcode(self) -> str:
+        """Configured 4-digit Australian postcode."""
+        return str(self._get_opt(CONF_POSTCODE, DEFAULT_POSTCODE))
+
+    @property
+    def enabled_stores(self) -> list[RetailerId]:
+        """Configured enabled supermarket chains."""
+        raw = self._get_opt(CONF_ENABLED_STORES, DEFAULT_ENABLED_STORES)
+        stores: list[RetailerId] = []
+        for val in raw:
+            try:
+                retailer = RetailerId(val)
+            except ValueError:
+                continue
+            if retailer not in stores:
+                stores.append(retailer)
+        return stores or [RetailerId.WOOLWORTHS, RetailerId.COLES, RetailerId.ALDI]
+
+    @property
+    def ranking_mode(self) -> str:
+        """Configured comparison metric ('unit_price' or 'pack_price')."""
+        return str(self._get_opt(CONF_RANKING_MODE, DEFAULT_RANKING_MODE))
+
+    @property
+    def cache_ttl_hours(self) -> int:
+        """Configured cache TTL in hours."""
+        return max(1, int(self._get_opt(CONF_CACHE_TTL_HOURS, DEFAULT_CACHE_TTL_HOURS)))
+
+    @property
+    def stale_fallback_days(self) -> int:
+        """Configured stale cache fallback window in days."""
+        return max(1, int(self._get_opt(CONF_STALE_FALLBACK_DAYS, DEFAULT_STALE_FALLBACK_DAYS)))
+
+    @property
+    def max_candidates(self) -> int:
+        """Configured maximum candidates retained per store."""
+        return max(1, int(self._get_opt(CONF_MAX_CANDIDATES, DEFAULT_MAX_CANDIDATES)))
+
+    @property
+    def throttle_seconds(self) -> float:
+        """Configured polite per-retailer minimum request interval."""
+        return max(0.0, float(self._get_opt(CONF_THROTTLE_SECONDS, DEFAULT_THROTTLE_SECONDS)))
+
+    @property
+    def byo_enabled(self) -> bool:
+        """Whether optional BYO REST / Apify provider is enabled."""
+        return bool(self._get_opt(CONF_BYO_ENABLED, False))
+
+    @property
+    def byo_url(self) -> str:
+        """Configured BYO endpoint URL."""
+        return str(self._get_opt(CONF_BYO_URL, "")).strip()
+
+    @property
+    def byo_token(self) -> str | None:
+        """Configured BYO auth token (kept internal; never exposed to frontend)."""
+        token = str(self._get_opt(CONF_BYO_TOKEN, "")).strip()
+        return token or None
+
+    def byo_mode_for(self, retailer: RetailerId) -> str:
+        """Return BYO mode ('none', 'fallback', 'override') for a store."""
+        if not self.byo_enabled or not self.byo_url:
+            return BYO_MODE_NONE
+        key_map = {
+            RetailerId.WOOLWORTHS: CONF_BYO_WOOLWORTHS_MODE,
+            RetailerId.COLES: CONF_BYO_COLES_MODE,
+            RetailerId.ALDI: CONF_BYO_ALDI_MODE,
+        }
+        return str(self._get_opt(key_map[retailer], BYO_MODE_NONE))
+
+    def _rebuild_throttlers(self) -> None:
+        interval = self.throttle_seconds
+        self._throttlers = {r: RetailerThrottler(interval) for r in ALL_RETAILERS}
+
+    def _build_direct_provider(self, retailer: RetailerId) -> PriceProvider:
+        session = async_get_clientsession(self.hass)
+        throttler = self._throttlers[retailer]
+        if retailer == RetailerId.WOOLWORTHS:
+            return WoolworthsProvider(session, throttler=throttler)
+        if retailer == RetailerId.COLES:
+            return ColesProvider(session, throttler=throttler)
+        return AldiProvider(session, throttler=throttler)
+
+    def _build_byo_provider(self, retailer: RetailerId) -> ByoRestProvider:
+        session = async_get_clientsession(self.hass)
+        return ByoRestProvider(
+            session=session,
+            retailer=retailer,
+            endpoint_url=self.byo_url,
+            token=self.byo_token,
+            throttler=self._throttlers[retailer],
+        )
+
+    async def async_initialize(self) -> None:
+        """Load persisted store and compute initial basket summary."""
+        await self.store.async_load()
+        for retailer in ALL_RETAILERS:
+            if retailer not in self.enabled_stores:
+                self.provider_health[retailer] = ProviderHealth(
+                    retailer=retailer, status="disabled"
+                )
+        self._recompute_summary()
+        self.async_set_updated_data(self.summary)
+
+    async def async_shutdown_cleanup(self) -> None:
+        """Cancel any pending debounce timers on integration unload."""
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+            self._debounce_handle = None
+
+    async def _async_update_data(self) -> BasketSummary:
+        """Periodic background refresh honoring cache TTL."""
+        await self.async_refresh_prices(force=False)
+        return self.summary
+
+    def add_ws_listener(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        """Register a WebSocket subscriber for state pushes."""
+        self._ws_listeners.append(callback)
+
+        def _unsub() -> None:
+            if callback in self._ws_listeners:
+                self._ws_listeners.remove(callback)
+
+        return _unsub
+
+    def _broadcast_update(self) -> None:
+        """Recompute summary, update HA entities, and push to WebSocket clients."""
+        self._recompute_summary()
+        self.async_set_updated_data(self.summary)
+        if self._ws_listeners:
+            payload = self.get_frontend_payload()
+            for cb in list(self._ws_listeners):
+                try:
+                    cb(payload)
+                except Exception:  # pragma: no cover - defensive subscriber isolation
+                    _LOGGER.exception("Failed notifying WebSocket listener")
+
+    def _recompute_summary(self) -> None:
+        picks, summary = optimize_basket(
+            self.store.items,
+            self.enabled_stores,
+            ranking_mode=self.ranking_mode,
+        )
+        for item in self.store.items:
+            if not item.bought and not item.manual_store_override:
+                item.selected_store = picks.get(item.uid)
+        self.summary = summary
+
+    @property
+    def overall_provider_status(self) -> str:
+        """Compute rolled-up provider health ('ok', 'cached', or 'degraded')."""
+        statuses = [self.provider_health[r].status for r in self.enabled_stores]
+        if any(s in {"blocked", "rate_limited", "error"} for s in statuses):
+            return "degraded"
+        if any(s == "cached" for s in statuses):
+            return "cached"
+        return "ok"
+
+    def get_frontend_payload(self) -> dict[str, Any]:
+        """Build sanitized state payload for WebSocket subscribers (zero credentials)."""
+        return {
+            "entry_id": self.entry.entry_id,
+            "list_name": self.list_name,
+            "postcode": self.postcode,
+            "enabled_stores": [str(s) for s in self.enabled_stores],
+            "ranking_mode": self.ranking_mode,
+            "byo_enabled": self.byo_enabled,
+            "overall_provider_status": self.overall_provider_status,
+            "provider_health": {str(r): self.provider_health[r].to_dict() for r in ALL_RETAILERS},
+            "items": [item.to_dict() for item in self.store.items],
+            "summary": self.summary.to_dict(),
+        }
+
+    def _schedule_debounced_lookup(self, uid: str) -> None:
+        """Debounce live lookups when adding/renaming items quickly."""
+        self._pending_lookup_uids.add(uid)
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+
+        def _trigger() -> None:
+            self._debounce_handle = None
+            uids = list(self._pending_lookup_uids)
+            self._pending_lookup_uids.clear()
+            self.hass.async_create_task(self._async_lookup_uids(uids, force=False))
+
+        self._debounce_handle = self.hass.loop.call_later(DEFAULT_DEBOUNCE_SECONDS, _trigger)
+
+    async def _async_lookup_uids(self, uids: list[str], *, force: bool) -> None:
+        async with self._lookup_lock:
+            changed = False
+            for uid in uids:
+                item = self.store.get_item(uid)
+                if item is None or item.bought:
+                    continue
+                await self._async_lookup_item(item, force=force)
+                changed = True
+            if changed:
+                await self.store.async_save()
+                self._broadcast_update()
+
+    async def _fetch_for_retailer(
+        self,
+        retailer: RetailerId,
+        query: str,
+        normalized_query: str,
+        *,
+        force: bool,
+    ) -> list[ProductCandidate]:
+        """Fetch candidates for one retailer with fresh/stale cache and BYO fallback."""
+        now_iso = datetime.now(UTC).isoformat()
+
+        if not force:
+            cached, is_stale = self.store.get_cache(
+                retailer,
+                self.postcode,
+                normalized_query,
+                ttl_hours=self.cache_ttl_hours,
+                stale_days=self.stale_fallback_days,
+            )
+            if cached is not None and not is_stale:
+                self.provider_health[retailer] = ProviderHealth(
+                    retailer=retailer,
+                    status="ok",
+                    last_success_at=self.provider_health[retailer].last_success_at or now_iso,
+                    last_error=None,
+                    source=self.provider_health[retailer].source,
+                )
+                return cached
+
+        byo_mode = self.byo_mode_for(retailer)
+        result: ProviderResult
+        if byo_mode == BYO_MODE_OVERRIDE:
+            result = await self._build_byo_provider(retailer).search(
+                query, self.postcode, self.max_candidates
+            )
+        else:
+            result = await self._build_direct_provider(retailer).search(
+                query, self.postcode, self.max_candidates
+            )
+            if byo_mode == BYO_MODE_FALLBACK and (result.status != "ok" or not result.candidates):
+                byo_result = await self._build_byo_provider(retailer).search(
+                    query, self.postcode, self.max_candidates
+                )
+                if byo_result.status == "ok":
+                    result = byo_result
+
+        if result.status == "ok":
+            self.store.set_cache(retailer, self.postcode, normalized_query, result.candidates)
+            self.provider_health[retailer] = ProviderHealth(
+                retailer=retailer,
+                status="ok",
+                last_success_at=now_iso,
+                last_error=None,
+                source=result.source,
+            )
+            return result.candidates
+
+        # Lookup failed / blocked / rate_limited: serve stale cache if available
+        fallback_cached, _ = self.store.get_cache(
+            retailer,
+            self.postcode,
+            normalized_query,
+            ttl_hours=self.cache_ttl_hours,
+            stale_days=self.stale_fallback_days,
+        )
+        self.provider_health[retailer] = ProviderHealth(
+            retailer=retailer,
+            status=result.status,
+            last_success_at=self.provider_health[retailer].last_success_at,
+            last_error=result.error,
+            source=result.source,
+        )
+        if fallback_cached is not None:
+            return [c.as_cached() for c in fallback_cached]
+        return []
+
+    async def _async_lookup_item(self, item: GroceryItem, *, force: bool) -> None:
+        """Concurrently fetch and rank candidates across all enabled stores for one item."""
+        stores = self.enabled_stores
+        tasks = [
+            self._fetch_for_retailer(store, item.name, item.normalized_query, force=force)
+            for store in stores
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        pinned_record = self.store.get_pinned(item.normalized_query)
+        for store, outcome in zip(stores, results, strict=True):
+            if isinstance(outcome, BaseException):
+                _LOGGER.warning("Retailer %s lookup raised %s", store, type(outcome).__name__)
+                self.provider_health[store] = ProviderHealth(
+                    retailer=store,
+                    status="error",
+                    last_success_at=self.provider_health[store].last_success_at,
+                    last_error=type(outcome).__name__,
+                    source=self.provider_health[store].source,
+                )
+                candidates = item.candidates.get(store, [])
+            else:
+                candidates = outcome if outcome else item.candidates.get(store, [])
+
+            pinned_id = (
+                pinned_record.pinned_ids.get(store)
+                if pinned_record is not None
+                else item.pinned.get(store)
+            )
+            pinned_snap = pinned_record.snapshots.get(store) if pinned_record is not None else None
+
+            best, top = rank_candidates(
+                item.name,
+                candidates,
+                ranking_mode=self.ranking_mode,
+                pinned_product_id=pinned_id,
+                pinned_snapshot=pinned_snap,
+                max_candidates=self.max_candidates,
+            )
+            item.candidates[store] = top
+            if best is not None:
+                item.matches[store] = best
+            else:
+                item.matches.pop(store, None)
+
+            if pinned_id:
+                item.pinned[store] = pinned_id
+
+        # Remove matches from disabled stores
+        for r in ALL_RETAILERS:
+            if r not in stores:
+                self.provider_health[r] = ProviderHealth(retailer=r, status="disabled")
+                item.matches.pop(r, None)
+
+    async def async_add_item(
+        self,
+        name: str,
+        *,
+        quantity: int = 1,
+        trigger_lookup: bool = True,
+    ) -> GroceryItem:
+        """Add a new shopping list item and schedule debounced lookup."""
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Item name cannot be empty")
+        norm = normalize_query(clean_name)
+        uid = uuid.uuid4().hex[:12]
+
+        pinned_record = self.store.get_pinned(norm)
+        item = GroceryItem(
+            uid=uid,
+            name=clean_name,
+            normalized_query=norm,
+            quantity=max(1, int(quantity)),
+            pinned=dict(pinned_record.pinned_ids) if pinned_record else {},
+        )
+        self.store.upsert_item(item)
+        await self.store.async_save()
+        self._broadcast_update()
+
+        if trigger_lookup:
+            self._schedule_debounced_lookup(uid)
+        return item
+
+    async def async_update_item(
+        self,
+        uid: str,
+        *,
+        name: str | None = None,
+        quantity: int | None = None,
+        selected_store: str | None = None,
+        clear_store_override: bool = False,
+    ) -> GroceryItem:
+        """Update item name, quantity, or manual store override."""
+        item = self.store.get_item(uid)
+        if item is None:
+            raise KeyError(f"Unknown item uid: {uid}")
+
+        name_changed = False
+        if name is not None:
+            clean_name = name.strip()
+            if clean_name and clean_name != item.name:
+                item.name = clean_name
+                item.normalized_query = normalize_query(clean_name)
+                pinned_record = self.store.get_pinned(item.normalized_query)
+                item.pinned = dict(pinned_record.pinned_ids) if pinned_record else {}
+                name_changed = True
+
+        if quantity is not None:
+            item.quantity = max(1, int(quantity))
+
+        if clear_store_override:
+            item.manual_store_override = False
+            item.selected_store = None
+        elif selected_store is not None:
+            if selected_store == "":
+                item.manual_store_override = False
+                item.selected_store = None
+            else:
+                item.selected_store = RetailerId(selected_store)
+                item.manual_store_override = True
+
+        await self.store.async_save()
+        self._broadcast_update()
+
+        if name_changed and not item.bought:
+            self._schedule_debounced_lookup(uid)
+        return item
+
+    async def async_toggle_bought(
+        self,
+        uid: str,
+        *,
+        bought: bool,
+        bought_store: str | None = None,
+    ) -> GroceryItem:
+        """Mark an item as bought or unbought."""
+        item = self.store.get_item(uid)
+        if item is None:
+            raise KeyError(f"Unknown item uid: {uid}")
+
+        item.bought = bool(bought)
+        if item.bought:
+            item.bought_at = datetime.now(UTC).isoformat()
+            if bought_store:
+                item.bought_store = RetailerId(bought_store)
+            elif item.selected_store is not None:
+                item.bought_store = item.selected_store
+        else:
+            item.bought_at = None
+            item.bought_store = None
+
+        await self.store.async_save()
+        self._broadcast_update()
+        return item
+
+    async def async_remove_item(self, uid: str) -> bool:
+        """Delete an item from the shopping list."""
+        removed = self.store.remove_item(uid) is not None
+        if removed:
+            await self.store.async_save()
+            self._broadcast_update()
+        return removed
+
+    async def async_clear_bought(self, store: str | None = None) -> int:
+        """Remove bought items (all or for one store) while keeping pinned SKU mappings."""
+        retailer = RetailerId(store) if store else None
+        removed = self.store.clear_bought(retailer)
+        if removed > 0:
+            await self.store.async_save()
+            self._broadcast_update()
+        return removed
+
+    async def async_select_candidate(
+        self,
+        uid: str,
+        retailer: str,
+        product_id: str,
+        *,
+        pin: bool = False,
+    ) -> GroceryItem:
+        """Swap active candidate for this trip and optionally pin SKU for future lists."""
+        item = self.store.get_item(uid)
+        if item is None:
+            raise KeyError(f"Unknown item uid: {uid}")
+
+        store = RetailerId(retailer)
+        candidates = item.candidates.get(store, [])
+        chosen = next((c for c in candidates if c.product_id == product_id), None)
+        if chosen is None:
+            existing = item.matches.get(store)
+            if existing is not None and existing.product_id == product_id:
+                chosen = existing
+        if chosen is None:
+            raise KeyError(f"Candidate {product_id} not found for {store}")
+
+        item.matches[store] = chosen
+        if pin:
+            self.store.pin_match(item.normalized_query, store, chosen)
+            item.pinned[store] = chosen.product_id
+
+        await self.store.async_save()
+        self._broadcast_update()
+        return item
+
+    async def async_pin_product_by_query(
+        self,
+        query: str,
+        retailer: str,
+        product_id: str,
+    ) -> bool:
+        """Pin a SKU by query string (used by HA service)."""
+        norm = normalize_query(query)
+        store = RetailerId(retailer)
+
+        # Locate matching candidate on any existing item or cache
+        chosen: ProductCandidate | None = None
+        for item in self.store.items:
+            if item.normalized_query == norm:
+                chosen = next(
+                    (c for c in item.candidates.get(store, []) if c.product_id == product_id),
+                    None,
+                )
+                if chosen is not None:
+                    break
+
+        if chosen is None:
+            cached, _ = self.store.get_cache(
+                store,
+                self.postcode,
+                norm,
+                ttl_hours=self.cache_ttl_hours,
+                stale_days=self.stale_fallback_days,
+            )
+            if cached:
+                chosen = next((c for c in cached if c.product_id == product_id), None)
+
+        if chosen is None:
+            return False
+
+        self.store.pin_match(norm, store, chosen)
+        for item in self.store.items:
+            if item.normalized_query == norm:
+                item.pinned[store] = chosen.product_id
+                item.matches[store] = chosen
+
+        await self.store.async_save()
+        self._broadcast_update()
+        return True
+
+    async def async_unpin_match(self, normalized_query: str, retailer: str) -> bool:
+        """Remove a permanent SKU pin for a normalized query and store."""
+        norm = normalize_query(normalized_query)
+        store = RetailerId(retailer)
+        removed = self.store.unpin_match(norm, store)
+        for item in self.store.items:
+            if item.normalized_query == norm:
+                item.pinned.pop(store, None)
+                best, top = rank_candidates(
+                    item.name,
+                    item.candidates.get(store, []),
+                    ranking_mode=self.ranking_mode,
+                    max_candidates=self.max_candidates,
+                )
+                item.candidates[store] = top
+                if best is not None:
+                    item.matches[store] = best
+        if removed:
+            await self.store.async_save()
+            self._broadcast_update()
+        return removed
+
+    async def async_refresh_prices(
+        self,
+        *,
+        uid: str | None = None,
+        force: bool = False,
+    ) -> None:
+        """Refresh prices for a single item or all active items."""
+        if uid is not None:
+            uids = [uid]
+        else:
+            uids = [item.uid for item in self.store.items if not item.bought]
+        if not uids:
+            self._broadcast_update()
+            return
+        await self._async_lookup_uids(uids, force=force)

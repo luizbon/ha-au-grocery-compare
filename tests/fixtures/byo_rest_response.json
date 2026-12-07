@@ -1,0 +1,27 @@
+{
+  "results": {
+    "coles": [
+      {
+        "product_id": "byo-c-1",
+        "name": "Coles Full Cream Milk 2L",
+        "brand": "Coles",
+        "pack_size_text": "2L",
+        "price_aud": 3.05,
+        "was_price_aud": 3.5,
+        "on_special": true,
+        "unit_price_display": "$1.53 / 1L",
+        "in_stock": true
+      }
+    ],
+    "woolworths": [
+      {
+        "product_id": "byo-w-1",
+        "name": "Woolworths Full Cream Milk 2L",
+        "brand": "Woolworths",
+        "pack_size_text": "2L",
+        "price_aud": 3.1,
+        "in_stock": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "domain": "au_grocery_compare",
+  "name": "AU Grocery Compare",
+  "after_dependencies": ["lovelace"],
+  "codeowners": ["@luizbon"],
+  "config_flow": true,
+  "dependencies": ["http", "websocket_api"],
+  "documentation": "https://github.com/luizbon/ha-au-grocery-compare",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/luizbon/ha-au-grocery-compare/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
