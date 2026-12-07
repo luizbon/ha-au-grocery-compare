@@ -1,0 +1,206 @@
+"""Syntax and behavioral verification for the bundled Lovelace card JS."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+CARD_PATH = (
+    Path(__file__).parent.parent
+    / "custom_components"
+    / "au_grocery_compare"
+    / "frontend"
+    / "au-grocery-compare-card.js"
+)
+
+
+def test_frontend_card_exists_and_valid_js_syntax() -> None:
+    """Bundled ES module exists and passes Node.js syntax check."""
+    assert CARD_PATH.exists(), f"Missing frontend card at {CARD_PATH}"
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not installed in test environment")
+
+    result = subprocess.run(
+        [node, "--check", str(CARD_PATH)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, f"JS syntax error: {result.stderr}"
+
+
+def test_frontend_card_exports_and_renders_all_views_in_node() -> None:
+    """Verify card helper math, WebSocket subscription, and Shop/By Store/Compare rendering."""
+    assert CARD_PATH.exists(), f"Missing frontend card at {CARD_PATH}"
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not installed in test environment")
+
+    harness = f"""
+import assert from "node:assert/strict";
+
+// Minimal DOM/CustomElement shim for headless Node behavioral verification
+const defined = new Map();
+globalThis.window = {{ customCards: [] }};
+globalThis.customElements = {{
+  define: (name, cls) => defined.set(name, cls),
+  get: (name) => defined.get(name),
+}};
+
+class FakeShadowRoot {{
+  constructor() {{ this.innerHTML = ""; }}
+  querySelector() {{ return null; }}
+  querySelectorAll() {{ return []; }}
+}}
+
+class FakeHTMLElement {{
+  constructor() {{ this._shadow = null; }}
+  attachShadow() {{ this._shadow = new FakeShadowRoot(); return this._shadow; }}
+  get shadowRoot() {{ return this._shadow; }}
+}}
+globalThis.HTMLElement = FakeHTMLElement;
+
+const mod = await import("file://{CARD_PATH.resolve().as_posix()}");
+
+// 1. Custom element & card picker metadata registered
+assert.ok(defined.has("au-grocery-compare-card"), "custom element must be registered");
+assert.ok(
+  globalThis.window.customCards.some((c) => c.type === "au-grocery-compare-card"),
+  "window.customCards entry required"
+);
+
+// 2. Pure helper math checks
+const sampleItems = [
+  {{
+    uid: "i1",
+    name: "Full Cream Milk 2L",
+    normalized_query: "full cream milk 2l",
+    quantity: 2,
+    bought: false,
+    bought_store: null,
+    selected_store: "aldi",
+    manual_store_override: false,
+    pinned: {{}},
+    matches: {{
+      woolworths: {{ retailer: "woolworths", product_id: "w1", name: "Woolworths Milk 2L", pack_size_text: "2L", price_aud: 3.10, was_price_aud: null, on_special: false, unit_price_aud: 1.55, unit_measure: "L", unit_price_display: "$1.55 / L", in_stock: true, source: "direct" }},
+      coles: {{ retailer: "coles", product_id: "c1", name: "Coles Milk 2L", pack_size_text: "2L", price_aud: 3.50, was_price_aud: 7.00, on_special: true, unit_price_aud: 1.75, unit_measure: "L", unit_price_display: "$1.75 / L", in_stock: true, source: "direct" }},
+      aldi: {{ retailer: "aldi", product_id: "a1", name: "Farmdale Milk 2L", pack_size_text: "2L", price_aud: 3.09, was_price_aud: null, on_special: false, unit_price_aud: 1.55, unit_measure: "L", unit_price_display: "$1.55 / L", in_stock: true, source: "direct" }},
+    }},
+    candidates: {{
+      woolworths: [{{ retailer: "woolworths", product_id: "w1", name: "Woolworths Milk 2L", pack_size_text: "2L", price_aud: 3.10, unit_price_display: "$1.55 / L", in_stock: true }}],
+      coles: [{{ retailer: "coles", product_id: "c1", name: "Coles Milk 2L", pack_size_text: "2L", price_aud: 3.50, was_price_aud: 7.00, on_special: true, unit_price_display: "$1.75 / L", in_stock: true }}],
+      aldi: [{{ retailer: "aldi", product_id: "a1", name: "Farmdale Milk 2L", pack_size_text: "2L", price_aud: 3.09, unit_price_display: "$1.55 / L", in_stock: true }}],
+    }},
+  }},
+  {{
+    uid: "i2",
+    name: "Eggs 12pk",
+    normalized_query: "eggs 12pk",
+    quantity: 1,
+    bought: true,
+    bought_store: "woolworths",
+    selected_store: "woolworths",
+    manual_store_override: false,
+    pinned: {{ woolworths: "w2" }},
+    matches: {{
+      woolworths: {{ retailer: "woolworths", product_id: "w2", name: "Free Range Eggs 12pk", pack_size_text: "12pk", price_aud: 6.00, on_special: false, unit_price_aud: 0.50, unit_measure: "ea", unit_price_display: "$0.50 / ea", in_stock: true, source: "direct" }},
+    }},
+    candidates: {{}},
+  }},
+];
+
+const progressAll = mod.computeShopProgress(sampleItems, "all");
+assert.equal(progressAll.boughtCount, 1);
+assert.equal(progressAll.totalCount, 2);
+assert.equal(progressAll.inTrolleyAud, 6.00);
+assert.equal(progressAll.leftAud, 6.18);
+
+const delta = mod.computeRunnerUpDelta(sampleItems[0], "aldi", ["woolworths", "coles", "aldi"]);
+assert.ok(delta !== null && Math.abs(delta.diffAud - 0.02) < 0.001 && delta.runnerUp === "woolworths");
+
+assert.equal(mod.getSpecialLabel(sampleItems[0].matches.coles), "HALF PRICE");
+
+// 3. Instantiate card, render all 3 views + Swap & Pin sheet
+const CardClass = defined.get("au-grocery-compare-card");
+const card = new CardClass();
+card.setConfig({{ title: "AU Grocery Compare" }});
+const sentCommands = [];
+const mockHass = {{
+  connection: {{
+    subscribeMessage: async (cb, msg) => {{
+      sentCommands.push(msg);
+      cb({{
+        entry_id: "e1",
+        list_name: "AU Grocery List",
+        postcode: "2000",
+        enabled_stores: ["woolworths", "coles", "aldi"],
+        ranking_mode: "unit_price",
+        byo_enabled: false,
+        overall_provider_status: "ok",
+        provider_health: {{
+          woolworths: {{ retailer: "woolworths", status: "ok", source: "direct" }},
+          coles: {{ retailer: "coles", status: "ok", source: "direct" }},
+          aldi: {{ retailer: "aldi", status: "ok", source: "direct" }},
+        }},
+        items: sampleItems,
+        summary: {{
+          split_total_aud: 6.18,
+          store_totals_aud: {{ woolworths: 6.20, coles: 7.00, aldi: 6.18 }},
+          store_matched_counts: {{ woolworths: 1, coles: 1, aldi: 1 }},
+          total_active_items: 1,
+          unmatched_count: 0,
+          best_single_store: "aldi",
+          best_single_store_complete: true,
+          potential_savings_aud: 0.82,
+          by_store_buckets: {{}},
+        }},
+      }});
+      return () => {{}};
+    }},
+    sendMessagePromise: async (msg) => {{
+      sentCommands.push(msg);
+      return {{}};
+    }},
+  }},
+}};
+
+card.hass = mockHass;
+await new Promise((r) => setTimeout(r, 10));
+
+// Shop view renders progress counter & Clear bought button
+assert.ok(card.shadowRoot.innerHTML.includes("1 / 2 in basket"));
+assert.ok(card.shadowRoot.innerHTML.includes("$6.00 in trolley"));
+assert.ok(card.shadowRoot.innerHTML.includes("$6.18 left"));
+assert.ok(card.shadowRoot.innerHTML.includes("Clear bought"));
+
+// By Store view
+card._activeTab = "by_store";
+card._render();
+assert.ok(card.shadowRoot.innerHTML.includes("ALDI"));
+assert.ok(card.shadowRoot.innerHTML.includes("vs Woolworths"));
+
+// Compare view + Swap & Pin sheet
+card._activeTab = "compare";
+card._swapSheet = {{ uid: "i1", retailer: "coles" }};
+card._render();
+assert.ok(card.shadowRoot.innerHTML.includes("HALF PRICE"));
+assert.ok(card.shadowRoot.innerHTML.includes("Use this trip"));
+assert.ok(card.shadowRoot.innerHTML.includes("Pin for future lists"));
+
+console.log("FRONTEND_TESTS_OK");
+"""
+
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", harness],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"Frontend harness failed:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
+    )
+    assert "FRONTEND_TESTS_OK" in result.stdout
