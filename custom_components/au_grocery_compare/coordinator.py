@@ -67,6 +67,13 @@ from .storage import GroceryStore
 _LOGGER = logging.getLogger(__name__)
 
 
+_DEFAULT_PRICING_SCOPE: dict[RetailerId, str] = {
+    RetailerId.WOOLWORTHS: "postcode",
+    RetailerId.COLES: "national",
+    RetailerId.ALDI: "national",
+}
+
+
 class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
     """Coordinates shopping list state, debounced lookups, caching, and basket optimization."""
 
@@ -75,7 +82,12 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         self.store = GroceryStore(hass, entry.entry_id)
         self.summary = BasketSummary()
         self.provider_health: dict[RetailerId, ProviderHealth] = {
-            r: ProviderHealth(retailer=r, status="ok") for r in ALL_RETAILERS
+            r: ProviderHealth(
+                retailer=r,
+                status="ok",
+                pricing_scope=_DEFAULT_PRICING_SCOPE[r],
+            )
+            for r in ALL_RETAILERS
         }
         self._ws_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._debounce_handle: asyncio.TimerHandle | None = None
@@ -331,6 +343,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                     last_success_at=self.provider_health[retailer].last_success_at or now_iso,
                     last_error=None,
                     source=self.provider_health[retailer].source,
+                    pricing_scope=self.provider_health[retailer].pricing_scope,
                 )
                 return cached
 
@@ -359,6 +372,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 last_success_at=now_iso,
                 last_error=None,
                 source=result.source,
+                pricing_scope=result.pricing_scope,
             )
             return result.candidates
 
@@ -376,6 +390,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             last_success_at=self.provider_health[retailer].last_success_at,
             last_error=result.error,
             source=result.source,
+            pricing_scope=result.pricing_scope,
         )
         if fallback_cached is not None:
             return [c.as_cached() for c in fallback_cached]

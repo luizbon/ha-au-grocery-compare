@@ -20,3 +20,8 @@ def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
 def load_fixture_json(filename: str) -> Any:
     """Load a JSON fixture from tests/fixtures/."""
     return json.loads((FIXTURES_DIR / filename).read_text(encoding="utf-8"))
+
+
+def load_fixture_text(filename: str) -> str:
+    """Load a text/HTML fixture from tests/fixtures/."""
+    return (FIXTURES_DIR / filename).read_text(encoding="utf-8")

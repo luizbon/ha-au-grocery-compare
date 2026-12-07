@@ -141,15 +141,34 @@ def optimize_basket(
 
         potential_savings = max(0.0, store_totals[best_single_store] - comparable_split)
 
+    final_split_total: float | None
+    final_store_totals: dict[RetailerId, float | None]
+    final_savings: float | None
+
+    if total_active_items == 0:
+        final_split_total = 0.0
+        final_store_totals = {s: 0.0 for s in enabled_stores}
+        final_savings = 0.0
+    else:
+        any_matched = unmatched_count < total_active_items and any(
+            store_matched_counts[s] > 0 for s in enabled_stores
+        )
+        final_split_total = round(split_total, 2) if any_matched else None
+        final_store_totals = {
+            s: (round(store_totals[s], 2) if store_matched_counts[s] > 0 else None)
+            for s in enabled_stores
+        }
+        final_savings = round(potential_savings, 2) if best_single_store is not None else None
+
     summary = BasketSummary(
-        split_total_aud=round(split_total, 2),
-        store_totals_aud={s: round(v, 2) for s, v in store_totals.items()},
+        split_total_aud=final_split_total,
+        store_totals_aud=final_store_totals,
         store_matched_counts=store_matched_counts,
         total_active_items=total_active_items,
         unmatched_count=unmatched_count,
         best_single_store=best_single_store,
         best_single_store_complete=best_single_store_complete,
-        potential_savings_aud=round(potential_savings, 2),
+        potential_savings_aud=final_savings,
         by_store_buckets={
             s: StoreBucketMetrics(
                 remaining_count=b.remaining_count,

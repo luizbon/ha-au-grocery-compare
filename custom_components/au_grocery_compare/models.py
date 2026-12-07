@@ -198,6 +198,7 @@ class ProviderHealth:
     last_success_at: str | None = None
     last_error: str | None = None
     source: str = "direct"  # direct | byo
+    pricing_scope: str = "postcode"  # postcode | national
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize provider health (never includes credentials)."""
@@ -207,6 +208,7 @@ class ProviderHealth:
             "last_success_at": self.last_success_at,
             "last_error": self.last_error,
             "source": self.source,
+            "pricing_scope": self.pricing_scope,
         }
 
 
@@ -233,26 +235,33 @@ class StoreBucketMetrics:
 class BasketSummary:
     """Aggregated basket totals, savings, and per-store shopping metrics."""
 
-    split_total_aud: float = 0.0
-    store_totals_aud: dict[RetailerId, float] = field(default_factory=dict)
+    split_total_aud: float | None = 0.0
+    store_totals_aud: dict[RetailerId, float | None] = field(default_factory=dict)
     store_matched_counts: dict[RetailerId, int] = field(default_factory=dict)
     total_active_items: int = 0
     unmatched_count: int = 0
     best_single_store: RetailerId | None = None
     best_single_store_complete: bool = False
-    potential_savings_aud: float = 0.0
+    potential_savings_aud: float | None = 0.0
     by_store_buckets: dict[RetailerId, StoreBucketMetrics] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize basket summary to JSON-safe dictionary."""
         return {
-            "split_total_aud": round(self.split_total_aud, 2),
-            "store_totals_aud": {str(k): round(v, 2) for k, v in self.store_totals_aud.items()},
+            "split_total_aud": round(self.split_total_aud, 2)
+            if self.split_total_aud is not None
+            else None,
+            "store_totals_aud": {
+                str(k): (round(v, 2) if v is not None else None)
+                for k, v in self.store_totals_aud.items()
+            },
             "store_matched_counts": {str(k): v for k, v in self.store_matched_counts.items()},
             "total_active_items": self.total_active_items,
             "unmatched_count": self.unmatched_count,
             "best_single_store": str(self.best_single_store) if self.best_single_store else None,
             "best_single_store_complete": self.best_single_store_complete,
-            "potential_savings_aud": round(self.potential_savings_aud, 2),
+            "potential_savings_aud": round(self.potential_savings_aud, 2)
+            if self.potential_savings_aud is not None
+            else None,
             "by_store_buckets": {str(k): v.to_dict() for k, v in self.by_store_buckets.items()},
         }

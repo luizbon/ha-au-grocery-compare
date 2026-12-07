@@ -14,6 +14,15 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 > - Because supermarkets change endpoints or apply bot protection (such as HTTP `403` / `429`), direct lookups may occasionally be blocked or rate-limited. When that happens, AU Grocery Compare reports provider status cleanly (`blocked` / `rate_limited`), backs off, and falls back to cached prices (up to 7 days) or your optional **BYO REST / Apify** endpoint.
 > - ALDI AU only lists a subset of everyday and Special Buys items online; items absent from ALDI's catalog cleanly display as **Not listed online**.
 
+### Direct Provider Status & Postcode Behavior
+
+| Retailer | Direct Lookup Status | Pricing Scope | Notes |
+|----------|----------------------|---------------|-------|
+| **ALDI AU** | Works directly (`api.aldi.com.au/v3/product-search`) | **National** | Returns live AUD prices, unit prices, pack sizes, and images for ALDI's online walk-in catalog. Postcode is not used by ALDI's walk-in search API. |
+| **Coles AU** | Works directly when unchallenged (`coles.com.au/search/products` SSR) | **National** (default catalog) | Parses embedded Next.js product JSON politely. Rapid or datacenter requests may trigger an Imperva challenge, which cleanly reports `blocked` and falls back to cache or optional **BYO REST / Apify**. |
+| **Woolworths AU** | Typically **blocked** (`HTTP 403` Akamai edge) on non-browser HTTP clients | **Postcode** | Sends configured postcode, never attempts Akamai evasion, and reports `blocked` cleanly. Configure **BYO REST / Apify** in Options Flow (set Woolworths mode to `fallback` or `override`) for reliable Woolworths prices. |
+| **BYO REST / Apify** | User-controlled endpoint | **Postcode** | Receives `query`, `postcode`, `retailer`, and `limit` on every request; can run as `fallback` or `override` per store. |
+
 ---
 
 ## Features
@@ -75,7 +84,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.1.0` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.1.1` as a JavaScript module resource.)*
 
 ---
 

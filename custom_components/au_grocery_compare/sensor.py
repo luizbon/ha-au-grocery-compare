@@ -51,6 +51,10 @@ def _provider_status_attrs(coordinator: GroceryCompareCoordinator) -> dict[str, 
     }
 
 
+def _round_or_none(value: float | None) -> float | None:
+    return round(value, 2) if value is not None else None
+
+
 SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
     GrocerySensorDescription(
         key="split_total",
@@ -59,7 +63,7 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         icon="mdi:cart-check",
-        value_fn=lambda c: round(c.summary.split_total_aud, 2),
+        value_fn=lambda c: _round_or_none(c.summary.split_total_aud),
         attrs_fn=lambda c: {
             "total_active_items": c.summary.total_active_items,
             "unmatched_count": c.summary.unmatched_count,
@@ -75,7 +79,7 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         icon="mdi:store",
-        value_fn=lambda c: round(c.summary.store_totals_aud.get(RetailerId.WOOLWORTHS, 0.0), 2),
+        value_fn=lambda c: _round_or_none(c.summary.store_totals_aud.get(RetailerId.WOOLWORTHS)),
         attrs_fn=lambda c: _store_total_attrs(c, RetailerId.WOOLWORTHS),
     ),
     GrocerySensorDescription(
@@ -85,7 +89,7 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         icon="mdi:store",
-        value_fn=lambda c: round(c.summary.store_totals_aud.get(RetailerId.COLES, 0.0), 2),
+        value_fn=lambda c: _round_or_none(c.summary.store_totals_aud.get(RetailerId.COLES)),
         attrs_fn=lambda c: _store_total_attrs(c, RetailerId.COLES),
     ),
     GrocerySensorDescription(
@@ -95,7 +99,7 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         icon="mdi:store",
-        value_fn=lambda c: round(c.summary.store_totals_aud.get(RetailerId.ALDI, 0.0), 2),
+        value_fn=lambda c: _round_or_none(c.summary.store_totals_aud.get(RetailerId.ALDI)),
         attrs_fn=lambda c: _store_total_attrs(c, RetailerId.ALDI),
     ),
     GrocerySensorDescription(
@@ -105,7 +109,7 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         icon="mdi:piggy-bank-outline",
-        value_fn=lambda c: round(c.summary.potential_savings_aud, 2),
+        value_fn=lambda c: _round_or_none(c.summary.potential_savings_aud),
         attrs_fn=lambda c: {
             "best_single_store": str(c.summary.best_single_store)
             if c.summary.best_single_store

@@ -16,9 +16,16 @@ WOOLWORTHS_SEARCH_URL = "https://www.woolworths.com.au/apis/ui/Search/products"
 
 
 class WoolworthsProvider:
-    """Polite direct adapter for Woolworths AU public search catalog."""
+    """Polite direct adapter for Woolworths AU public search catalog.
+
+    Note: Woolworths protects its public web search endpoint with Akamai edge
+    rules that frequently return HTTP 403 to non-browser HTTP clients. This
+    adapter never attempts anti-bot evasion and instead classifies 403 cleanly
+    as 'blocked' so cache or BYO REST / Apify fallback can be used.
+    """
 
     retailer = RetailerId.WOOLWORTHS
+    pricing_scope = "postcode"
 
     def __init__(
         self,
@@ -36,6 +43,7 @@ class WoolworthsProvider:
             "searchTerm": query,
             "pageSize": str(max(1, min(limit * 2, 24))),
             "pageNumber": "1",
+            "postcode": postcode,
         }
         payload, err_result = await fetch_json_safely(
             self._session,
@@ -45,6 +53,7 @@ class WoolworthsProvider:
             throttler=self._throttler,
             timeout_seconds=self._timeout,
             source="direct",
+            pricing_scope=self.pricing_scope,
         )
         if err_result is not None:
             return err_result
@@ -56,6 +65,7 @@ class WoolworthsProvider:
             status="ok",
             candidates=candidates,
             source="direct",
+            pricing_scope=self.pricing_scope,
         )
 
     def _parse_payload(self, payload: Any, fetched_at: str, limit: int) -> list[ProductCandidate]:

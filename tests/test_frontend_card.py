@@ -191,6 +191,66 @@ assert.ok(card.shadowRoot.innerHTML.includes("HALF PRICE"));
 assert.ok(card.shadowRoot.innerHTML.includes("Use this trip"));
 assert.ok(card.shadowRoot.innerHTML.includes("Pin for future lists"));
 
+// 4. Zero-match UI polish: show em-dash instead of $0.00 and suppress "Best price matched" & winner badges
+card._swapSheet = null;
+card._healthOpen = true;
+card._state = {{
+  entry_id: "e1",
+  list_name: "AU Grocery List",
+  postcode: "2000",
+  enabled_stores: ["woolworths", "coles", "aldi"],
+  ranking_mode: "unit_price",
+  byo_enabled: false,
+  overall_provider_status: "degraded",
+  provider_health: {{
+    woolworths: {{ retailer: "woolworths", status: "blocked", source: "direct", pricing_scope: "postcode", last_error: "HTTP 403 Forbidden" }},
+    coles: {{ retailer: "coles", status: "blocked", source: "direct", pricing_scope: "national", last_error: "HTTP 403 Forbidden" }},
+    aldi: {{ retailer: "aldi", status: "ok", source: "direct", pricing_scope: "national" }},
+  }},
+  items: [
+    {{
+      uid: "u1",
+      name: "Unmatched Item",
+      normalized_query: "unmatched item",
+      quantity: 1,
+      bought: false,
+      bought_store: null,
+      selected_store: null,
+      manual_store_override: false,
+      pinned: {{}},
+      matches: {{}},
+      candidates: {{}},
+    }},
+  ],
+  summary: {{
+    split_total_aud: null,
+    store_totals_aud: {{ woolworths: null, coles: null, aldi: null }},
+    store_matched_counts: {{ woolworths: 0, coles: 0, aldi: 0 }},
+    total_active_items: 1,
+    unmatched_count: 1,
+    best_single_store: null,
+    best_single_store_complete: false,
+    potential_savings_aud: null,
+    by_store_buckets: {{}},
+  }},
+}};
+card._activeTab = "compare";
+card._render();
+const zeroHtml = card.shadowRoot.innerHTML;
+assert.ok(zeroHtml.includes("No prices matched"), "must show No prices matched on zero matches");
+assert.ok(!zeroHtml.includes("Best price matched"), "must suppress Best price matched on zero matches");
+assert.ok(!zeroHtml.includes('class="win-badge"'), "must suppress winner badge on zero matches");
+assert.ok(zeroHtml.includes('<div class="hero-price">—</div>'), "split hero must display em-dash");
+assert.ok(zeroHtml.includes('<div class="tile-price">—</div>'), "store tile must display em-dash");
+assert.ok(!zeroHtml.includes('<div class="hero-price">$0.00</div>'), "split hero must not display $0.00");
+assert.ok(!zeroHtml.includes('<div class="tile-price">$0.00</div>'), "store tile must not display $0.00");
+assert.ok(zeroHtml.includes("national"), "provider health must surface national pricing scope");
+
+// Shop view on zero matches must show em-dash left rather than $0.00 left
+card._activeTab = "shop";
+card._render();
+assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
+
 console.log("FRONTEND_TESTS_OK");
 """
 

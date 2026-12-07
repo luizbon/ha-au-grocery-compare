@@ -198,3 +198,50 @@ def test_optimize_basket_tracks_bought_and_remaining_store_metrics() -> None:
     assert woolies.remaining_total_aud == pytest.approx(6.00)
     assert summary.split_total_aud == pytest.approx(6.00)
     assert summary.total_active_items == 1
+
+
+def test_optimize_basket_zero_matches_returns_none_totals_not_zero() -> None:
+    """When active items exist with zero matches for a store or whole basket, totals are None (not 0.0)."""
+    unmatched_only = [
+        GroceryItem(uid="u1", name="Rare cheese", normalized_query="rare cheese", matches={}),
+        GroceryItem(uid="u2", name="Truffle oil", normalized_query="truffle oil", matches={}),
+    ]
+    _, summary_all_none = optimize_basket(
+        unmatched_only,
+        [RetailerId.WOOLWORTHS, RetailerId.COLES, RetailerId.ALDI],
+    )
+    assert summary_all_none.total_active_items == 2
+    assert summary_all_none.unmatched_count == 2
+    assert summary_all_none.split_total_aud is None
+    assert summary_all_none.potential_savings_aud is None
+    assert summary_all_none.best_single_store is None
+    for store in (RetailerId.WOOLWORTHS, RetailerId.COLES, RetailerId.ALDI):
+        assert summary_all_none.store_totals_aud[store] is None
+
+    # Partial: ALDI matched, Woolworths/Coles have 0 matches -> only Woolworths/Coles are None
+    partial = [
+        GroceryItem(
+            uid="m1",
+            name="Milk 2L",
+            normalized_query="milk 2l",
+            matches={RetailerId.ALDI: _cand(RetailerId.ALDI, "a1", 3.39, 1.70, "L")},
+        )
+    ]
+    _, summary_partial = optimize_basket(
+        partial,
+        [RetailerId.WOOLWORTHS, RetailerId.COLES, RetailerId.ALDI],
+    )
+    assert summary_partial.split_total_aud == pytest.approx(3.39)
+    assert summary_partial.store_totals_aud[RetailerId.ALDI] == pytest.approx(3.39)
+    assert summary_partial.store_totals_aud[RetailerId.WOOLWORTHS] is None
+    assert summary_partial.store_totals_aud[RetailerId.COLES] is None
+    assert summary_partial.potential_savings_aud == pytest.approx(0.0)
+
+    # Empty list -> 0.0 totals
+    _, summary_empty = optimize_basket(
+        [],
+        [RetailerId.WOOLWORTHS, RetailerId.COLES, RetailerId.ALDI],
+    )
+    assert summary_empty.split_total_aud == pytest.approx(0.0)
+    assert summary_empty.store_totals_aud[RetailerId.ALDI] == pytest.approx(0.0)
+    assert summary_empty.potential_savings_aud == pytest.approx(0.0)
