@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.1.1";
+const CARD_VERSION = "0.1.2";
 
 const STORE_META = {
   woolworths: {
@@ -453,12 +453,14 @@ class AuGroceryCompareCard extends HTMLElement {
       const errHtml = h.last_error
         ? `<div class="health-err">${escapeHtml(h.last_error)}</div>`
         : "";
+      const src = h.source || "direct";
+      const srcCls = src === "apify" ? "meta-chip meta-chip-apify" : "meta-chip";
       return `
         <div class="health-row">
           <div class="health-left">
             <span class="store-dot" style="background:${meta.accent}"></span>
             <strong>${meta.label}</strong>
-            <span class="meta-chip">${escapeHtml(h.source || "direct")}</span>
+            <span class="${srcCls}">${escapeHtml(src)}</span>
             ${scopeChip}
           </div>
           <span class="status-tag status-${escapeHtml(h.status || "ok")}">${escapeHtml(
@@ -1171,6 +1173,11 @@ class AuGroceryCompareCard extends HTMLElement {
           background: var(--card-background-color);
           color: var(--secondary-text-color);
         }
+        .meta-chip-apify {
+          background: rgba(99, 102, 241, 0.16);
+          color: #6366f1;
+          font-weight: 700;
+        }
         .status-tag {
           font-size: 0.74rem;
           font-weight: 700;
@@ -1180,7 +1187,7 @@ class AuGroceryCompareCard extends HTMLElement {
         }
         .status-ok { background: rgba(23, 136, 65, 0.18); color: #178841; }
         .status-cached { background: rgba(245, 158, 11, 0.2); color: #d97706; }
-        .status-blocked, .status-rate_limited, .status-error { background: rgba(224, 26, 34, 0.16); color: #e01a22; }
+        .status-blocked, .status-rate_limited, .status-error, .status-auth_error, .status-quota_exceeded { background: rgba(224, 26, 34, 0.16); color: #e01a22; }
         .status-disabled { background: rgba(128,128,128,0.2); color: var(--secondary-text-color); }
         .health-err {
           width: 100%;

@@ -32,7 +32,14 @@ _BOT_CHALLENGE_MARKERS: tuple[str, ...] = (
     "bot protection",
 )
 
-BYO_HINT = "configure BYO REST / Apify in Options Flow"
+BYO_HINT = "configure Apify or Custom REST in Options Flow"
+
+
+def redact_secret(text: str, secret: str | None) -> str:
+    """Remove any occurrence of a secret token from error or diagnostic text."""
+    if not secret or not text:
+        return text
+    return text.replace(secret, "**REDACTED**")
 
 
 @dataclass(slots=True)

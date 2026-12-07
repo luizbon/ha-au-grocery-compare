@@ -20,7 +20,7 @@
     "step": {
       "init": {
         "title": "AU Grocery Compare Options",
-        "description": "Adjust store selection, ranking metric, caching, request throttling, or an optional BYO REST / Apify price endpoint.",
+        "description": "Adjust store selection, ranking metric, caching, request throttling, or configure native Apify / Custom REST lookup for Woolworths or blocked stores.",
         "data": {
           "postcode": "Australian postcode (4 digits)",
           "enabled_stores": "Enabled supermarkets",
@@ -28,19 +28,21 @@
           "cache_ttl_hours": "Price cache TTL (hours)",
           "max_candidates": "Candidates kept per store",
           "throttle_seconds": "Direct lookup throttle interval (seconds)",
-          "byo_enabled": "Enable BYO REST / Apify provider",
-          "byo_url": "BYO endpoint URL (http:// or https://)",
-          "byo_token": "BYO bearer token (leave blank to keep existing)",
-          "byo_woolworths_mode": "Woolworths BYO mode",
-          "byo_coles_mode": "Coles BYO mode",
-          "byo_aldi_mode": "ALDI BYO mode"
+          "external_provider_mode": "External price provider",
+          "external_routing": "External provider store routing",
+          "external_timeout_seconds": "External provider timeout (seconds)",
+          "apify_actor_id": "Apify Actor ID (owner~actor-name)",
+          "byo_url": "Custom REST endpoint URL (http:// or https://)",
+          "byo_token": "Apify / Custom REST API token (leave blank to keep existing)"
         }
       }
     },
     "error": {
       "invalid_postcode": "Enter a valid 4-digit Australian postcode (for example, 2000).",
       "no_stores_selected": "Select at least one supermarket to compare.",
-      "invalid_byo_url": "Enter a valid http:// or https:// URL when BYO provider is enabled."
+      "invalid_apify_actor": "Enter a valid Apify actor ID such as serenido~au-supermarket-prices.",
+      "missing_api_token": "Enter your Apify API token (kept masked and sent only via Authorization Bearer header).",
+      "invalid_byo_url": "Enter a valid http:// or https:// URL when Custom REST mode is enabled."
     }
   }
 }

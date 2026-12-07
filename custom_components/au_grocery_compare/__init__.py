@@ -197,7 +197,7 @@ async def async_get_config_entry_diagnostics(
     """Return redacted diagnostics for a config entry (never exposes BYO token)."""
     coordinator: GroceryCompareCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     redacted_options = {
-        k: ("**REDACTED**" if k == "byo_token" and v else v) for k, v in entry.options.items()
+        k: ("**REDACTED**" if "token" in k.lower() and v else v) for k, v in entry.options.items()
     }
     return {
         "entry_data": dict(entry.data),

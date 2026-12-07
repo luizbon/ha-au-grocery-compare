@@ -251,6 +251,20 @@ card._activeTab = "shop";
 card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
+// 5. Apify provider health badge & v0.1.2 version check
+assert.equal(mod.CARD_VERSION, "0.1.2", "CARD_VERSION must be bumped to 0.1.2");
+card._state.provider_health.woolworths = {{
+  retailer: "woolworths",
+  status: "ok",
+  source: "apify",
+  pricing_scope: "postcode",
+}};
+card._healthOpen = true;
+card._render();
+const apifyHtml = card.shadowRoot.innerHTML;
+assert.ok(apifyHtml.includes(">apify<"), "provider health popover must display apify source chip");
+assert.ok(apifyHtml.includes("status-ok"), "apify ok status pill rendered");
+
 console.log("FRONTEND_TESTS_OK");
 """
 

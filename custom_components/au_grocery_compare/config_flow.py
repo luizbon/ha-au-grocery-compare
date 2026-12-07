@@ -17,33 +17,40 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
-    BYO_MODE_FALLBACK,
-    BYO_MODE_NONE,
-    BYO_MODE_OVERRIDE,
-    CONF_BYO_ALDI_MODE,
-    CONF_BYO_COLES_MODE,
+    CONF_APIFY_ACTOR_ID,
     CONF_BYO_ENABLED,
     CONF_BYO_TOKEN,
     CONF_BYO_URL,
-    CONF_BYO_WOOLWORTHS_MODE,
     CONF_CACHE_TTL_HOURS,
     CONF_ENABLED_STORES,
+    CONF_EXTERNAL_PROVIDER_MODE,
+    CONF_EXTERNAL_ROUTING,
+    CONF_EXTERNAL_TIMEOUT_SECONDS,
     CONF_LIST_NAME,
     CONF_MAX_CANDIDATES,
     CONF_POSTCODE,
     CONF_RANKING_MODE,
     CONF_THROTTLE_SECONDS,
+    DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
     DEFAULT_ENABLED_STORES,
+    DEFAULT_EXTERNAL_TIMEOUT_SECONDS,
     DEFAULT_LIST_NAME,
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_POSTCODE,
     DEFAULT_RANKING_MODE,
     DEFAULT_THROTTLE_SECONDS,
     DOMAIN,
+    EXTERNAL_MODE_APIFY,
+    EXTERNAL_MODE_CUSTOM_REST,
+    EXTERNAL_MODE_DISABLED,
     RANKING_PACK_PRICE,
     RANKING_UNIT_PRICE,
+    ROUTING_ALL_ENABLED,
+    ROUTING_BLOCKED_FALLBACK,
+    ROUTING_WOOLWORTHS_ONLY,
 )
+from .providers import normalize_apify_actor_id
 
 _POSTCODE_RE = re.compile(r"^\d{4}$")
 
@@ -58,10 +65,25 @@ _RANKING_OPTIONS = [
     selector.SelectOptionDict(value=RANKING_PACK_PRICE, label="Pack price (AUD)"),
 ]
 
-_BYO_MODE_OPTIONS = [
-    selector.SelectOptionDict(value=BYO_MODE_NONE, label="Direct only"),
-    selector.SelectOptionDict(value=BYO_MODE_FALLBACK, label="BYO fallback when direct fails"),
-    selector.SelectOptionDict(value=BYO_MODE_OVERRIDE, label="Always use BYO endpoint"),
+_EXTERNAL_MODE_OPTIONS = [
+    selector.SelectOptionDict(value=EXTERNAL_MODE_DISABLED, label="Disabled (direct lookups only)"),
+    selector.SelectOptionDict(value=EXTERNAL_MODE_APIFY, label="Apify (native API v2 token)"),
+    selector.SelectOptionDict(value=EXTERNAL_MODE_CUSTOM_REST, label="Custom REST endpoint"),
+]
+
+_ROUTING_OPTIONS = [
+    selector.SelectOptionDict(
+        value=ROUTING_WOOLWORTHS_ONLY,
+        label="Woolworths only (keeps ALDI & Coles free/direct)",
+    ),
+    selector.SelectOptionDict(
+        value=ROUTING_BLOCKED_FALLBACK,
+        label="Blocked fallback (use only when direct is blocked/rate-limited)",
+    ),
+    selector.SelectOptionDict(
+        value=ROUTING_ALL_ENABLED,
+        label="All enabled stores",
+    ),
 ]
 
 
@@ -145,6 +167,17 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
             return self.config_entry.data[key]
         return default
 
+    def _current_external_mode(self) -> str:
+        explicit = self._current(CONF_EXTERNAL_PROVIDER_MODE, None)
+        if explicit in (EXTERNAL_MODE_DISABLED, EXTERNAL_MODE_APIFY, EXTERNAL_MODE_CUSTOM_REST):
+            return str(explicit)
+        if (
+            bool(self._current(CONF_BYO_ENABLED, False))
+            and str(self._current(CONF_BYO_URL, "")).strip()
+        ):
+            return EXTERNAL_MODE_CUSTOM_REST
+        return EXTERNAL_MODE_DISABLED
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage AU Grocery Compare options."""
         errors: dict[str, str] = {}
@@ -153,15 +186,29 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
         if user_input is not None:
             postcode = str(user_input.get(CONF_POSTCODE, "")).strip()
             enabled_stores = list(user_input.get(CONF_ENABLED_STORES, []))
-            byo_enabled = bool(user_input.get(CONF_BYO_ENABLED, False))
+            ext_mode = str(user_input.get(CONF_EXTERNAL_PROVIDER_MODE, EXTERNAL_MODE_DISABLED))
+            ext_routing = str(user_input.get(CONF_EXTERNAL_ROUTING, ROUTING_WOOLWORTHS_ONLY))
+            ext_timeout = int(
+                user_input.get(CONF_EXTERNAL_TIMEOUT_SECONDS, DEFAULT_EXTERNAL_TIMEOUT_SECONDS)
+            )
+            raw_actor = str(user_input.get(CONF_APIFY_ACTOR_ID, DEFAULT_APIFY_ACTOR_ID)).strip()
             byo_url = str(user_input.get(CONF_BYO_URL, "")).strip()
             raw_token = str(user_input.get(CONF_BYO_TOKEN, "")).strip()
+            effective_token = raw_token if raw_token else existing_token
+
+            normalized_actor = normalize_apify_actor_id(raw_actor)
 
             if not _is_valid_postcode(postcode):
                 errors[CONF_POSTCODE] = "invalid_postcode"
             elif not enabled_stores:
                 errors[CONF_ENABLED_STORES] = "no_stores_selected"
-            elif byo_enabled and (not byo_url or not _is_valid_http_url(byo_url)):
+            elif ext_mode == EXTERNAL_MODE_APIFY and not normalized_actor:
+                errors[CONF_APIFY_ACTOR_ID] = "invalid_apify_actor"
+            elif ext_mode == EXTERNAL_MODE_APIFY and not effective_token:
+                errors[CONF_BYO_TOKEN] = "missing_api_token"
+            elif ext_mode == EXTERNAL_MODE_CUSTOM_REST and (
+                not byo_url or not _is_valid_http_url(byo_url)
+            ):
                 errors[CONF_BYO_URL] = "invalid_byo_url"
             else:
                 saved = {
@@ -171,12 +218,13 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                     CONF_CACHE_TTL_HOURS: int(user_input[CONF_CACHE_TTL_HOURS]),
                     CONF_MAX_CANDIDATES: int(user_input[CONF_MAX_CANDIDATES]),
                     CONF_THROTTLE_SECONDS: float(user_input[CONF_THROTTLE_SECONDS]),
-                    CONF_BYO_ENABLED: byo_enabled,
+                    CONF_EXTERNAL_PROVIDER_MODE: ext_mode,
+                    CONF_EXTERNAL_ROUTING: ext_routing,
+                    CONF_EXTERNAL_TIMEOUT_SECONDS: ext_timeout,
+                    CONF_APIFY_ACTOR_ID: normalized_actor or DEFAULT_APIFY_ACTOR_ID,
+                    CONF_BYO_ENABLED: ext_mode != EXTERNAL_MODE_DISABLED,
                     CONF_BYO_URL: byo_url,
-                    CONF_BYO_TOKEN: raw_token if raw_token else existing_token,
-                    CONF_BYO_WOOLWORTHS_MODE: user_input[CONF_BYO_WOOLWORTHS_MODE],
-                    CONF_BYO_COLES_MODE: user_input[CONF_BYO_COLES_MODE],
-                    CONF_BYO_ALDI_MODE: user_input[CONF_BYO_ALDI_MODE],
+                    CONF_BYO_TOKEN: effective_token,
                 }
                 return self.async_create_entry(title="", data=saved)
 
@@ -258,13 +306,54 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
-                vol.Optional(
-                    CONF_BYO_ENABLED,
+                vol.Required(
+                    CONF_EXTERNAL_PROVIDER_MODE,
                     default=defaults.get(
-                        CONF_BYO_ENABLED,
-                        self._current(CONF_BYO_ENABLED, False),
+                        CONF_EXTERNAL_PROVIDER_MODE,
+                        self._current_external_mode(),
                     ),
-                ): bool,
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=_EXTERNAL_MODE_OPTIONS,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_EXTERNAL_ROUTING,
+                    default=defaults.get(
+                        CONF_EXTERNAL_ROUTING,
+                        self._current(CONF_EXTERNAL_ROUTING, ROUTING_WOOLWORTHS_ONLY),
+                    ),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=_ROUTING_OPTIONS,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_EXTERNAL_TIMEOUT_SECONDS,
+                    default=defaults.get(
+                        CONF_EXTERNAL_TIMEOUT_SECONDS,
+                        self._current(
+                            CONF_EXTERNAL_TIMEOUT_SECONDS, DEFAULT_EXTERNAL_TIMEOUT_SECONDS
+                        ),
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=10,
+                        max=90,
+                        step=1,
+                        unit_of_measurement="s",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_APIFY_ACTOR_ID,
+                    default=defaults.get(
+                        CONF_APIFY_ACTOR_ID,
+                        self._current(CONF_APIFY_ACTOR_ID, DEFAULT_APIFY_ACTOR_ID),
+                    ),
+                ): str,
                 vol.Optional(
                     CONF_BYO_URL,
                     default=defaults.get(
@@ -277,42 +366,6 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                     default="",
                 ): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
-                vol.Optional(
-                    CONF_BYO_WOOLWORTHS_MODE,
-                    default=defaults.get(
-                        CONF_BYO_WOOLWORTHS_MODE,
-                        self._current(CONF_BYO_WOOLWORTHS_MODE, BYO_MODE_NONE),
-                    ),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=_BYO_MODE_OPTIONS,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(
-                    CONF_BYO_COLES_MODE,
-                    default=defaults.get(
-                        CONF_BYO_COLES_MODE,
-                        self._current(CONF_BYO_COLES_MODE, BYO_MODE_NONE),
-                    ),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=_BYO_MODE_OPTIONS,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
-                ),
-                vol.Optional(
-                    CONF_BYO_ALDI_MODE,
-                    default=defaults.get(
-                        CONF_BYO_ALDI_MODE,
-                        self._current(CONF_BYO_ALDI_MODE, BYO_MODE_NONE),
-                    ),
-                ): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=_BYO_MODE_OPTIONS,
-                        mode=selector.SelectSelectorMode.DROPDOWN,
-                    )
                 ),
             }
         )

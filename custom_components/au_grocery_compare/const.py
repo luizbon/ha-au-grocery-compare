@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -24,6 +24,12 @@ CONF_CACHE_TTL_HOURS = "cache_ttl_hours"
 CONF_STALE_FALLBACK_DAYS = "stale_fallback_days"
 CONF_MAX_CANDIDATES = "max_candidates"
 CONF_THROTTLE_SECONDS = "throttle_seconds"
+
+# External provider (Apify / Custom REST) keys
+CONF_EXTERNAL_PROVIDER_MODE = "external_provider_mode"
+CONF_EXTERNAL_ROUTING = "external_routing"
+CONF_EXTERNAL_TIMEOUT_SECONDS = "external_timeout_seconds"
+CONF_APIFY_ACTOR_ID = "apify_actor_id"
 CONF_BYO_ENABLED = "byo_enabled"
 CONF_BYO_URL = "byo_url"
 CONF_BYO_TOKEN = "byo_token"
@@ -41,15 +47,37 @@ DEFAULT_STALE_FALLBACK_DAYS = 7
 DEFAULT_MAX_CANDIDATES = 5
 DEFAULT_THROTTLE_SECONDS = 1.5
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 10.0
+DEFAULT_EXTERNAL_TIMEOUT_SECONDS = 35
 DEFAULT_MAX_CACHE_ENTRIES = 500
 DEFAULT_DEBOUNCE_SECONDS = 0.75
+DEFAULT_APIFY_ACTOR_ID = "serenido~au-supermarket-prices"
 
 # Ranking modes
 RANKING_UNIT_PRICE = "unit_price"
 RANKING_PACK_PRICE = "pack_price"
 RANKING_MODES = [RANKING_UNIT_PRICE, RANKING_PACK_PRICE]
 
-# BYO per-store modes
+# External provider modes
+EXTERNAL_MODE_DISABLED = "disabled"
+EXTERNAL_MODE_APIFY = "apify"
+EXTERNAL_MODE_CUSTOM_REST = "custom_rest"
+EXTERNAL_PROVIDER_MODES = [
+    EXTERNAL_MODE_DISABLED,
+    EXTERNAL_MODE_APIFY,
+    EXTERNAL_MODE_CUSTOM_REST,
+]
+
+# External provider routing modes
+ROUTING_WOOLWORTHS_ONLY = "woolworths_only"
+ROUTING_BLOCKED_FALLBACK = "blocked_fallback"
+ROUTING_ALL_ENABLED = "all_enabled"
+EXTERNAL_ROUTING_MODES = [
+    ROUTING_WOOLWORTHS_ONLY,
+    ROUTING_BLOCKED_FALLBACK,
+    ROUTING_ALL_ENABLED,
+]
+
+# Legacy per-store BYO modes (retained for backwards compatibility with v0.1.0/v0.1.1 configs)
 BYO_MODE_NONE = "none"
 BYO_MODE_FALLBACK = "fallback"
 BYO_MODE_OVERRIDE = "override"
