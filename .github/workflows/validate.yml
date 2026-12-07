@@ -18,7 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Verify LICENSE file exists in branch
+        run: test -s LICENSE
       - uses: hacs/action@main
         with:
           category: integration
-          ignore: brands
+          ignore: ${{ github.event_name == 'pull_request' && 'brands license' || 'brands' }}
