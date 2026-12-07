@@ -28,7 +28,7 @@ from custom_components.au_grocery_compare.const import (
     WS_UNPIN_MATCH,
     WS_UPDATE_ITEM,
 )
-from tests.conftest import load_fixture_json
+from tests.conftest import load_fixture_json, load_fixture_text
 
 
 async def test_websocket_full_lifecycle_and_credential_redaction(
@@ -55,7 +55,7 @@ async def test_websocket_full_lifecycle_and_credential_redaction(
     entry.add_to_hass(hass)
 
     wow_payload = load_fixture_json("woolworths_milk.json")
-    coles_payload = load_fixture_json("coles_milk.json")
+    coles_html = load_fixture_text("coles_search.html")
     aldi_payload = load_fixture_json("aldi_milk.json")
 
     with aioresponses(passthrough=["http://127.0.0.1"]) as mocked:
@@ -65,8 +65,10 @@ async def test_websocket_full_lifecycle_and_credential_redaction(
             repeat=True,
         )
         mocked.get(
-            re.compile(r"https://www\.coles\.com\.au/api/bff/products/search.*"),
-            payload=coles_payload,
+            re.compile(r"https://www\.coles\.com\.au/search/products.*"),
+            status=200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            body=coles_html,
             repeat=True,
         )
         mocked.get(

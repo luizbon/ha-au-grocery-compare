@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 

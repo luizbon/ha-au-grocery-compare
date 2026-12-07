@@ -20,7 +20,7 @@ from custom_components.au_grocery_compare.const import (
     SERVICE_PIN_PRODUCT,
     SERVICE_REFRESH_PRICES,
 )
-from tests.conftest import load_fixture_json
+from tests.conftest import load_fixture_json, load_fixture_text
 
 
 def _make_entry() -> MockConfigEntry:
@@ -44,7 +44,7 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
 ) -> None:
     """Adding/completing todo items updates split/store/savings/provider sensors and falls back to cache."""
     wow_payload = load_fixture_json("woolworths_milk.json")
-    coles_payload = load_fixture_json("coles_milk.json")
+    coles_html = load_fixture_text("coles_search.html")
     aldi_payload = load_fixture_json("aldi_milk.json")
 
     entry = _make_entry()
@@ -57,8 +57,10 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
             repeat=True,
         )
         mocked.get(
-            re.compile(r"https://www\.coles\.com\.au/api/bff/products/search.*"),
-            payload=coles_payload,
+            re.compile(r"https://www\.coles\.com\.au/search/products.*"),
+            status=200,
+            headers={"Content-Type": "text/html; charset=utf-8"},
+            body=coles_html,
         )
         mocked.get(
             re.compile(r"https://api\.aldi\.com\.au/v3/product-search.*"),
@@ -69,7 +71,6 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
 
-        # Verify entities exist
         assert hass.states.get("todo.au_grocery_list") is not None
         assert hass.states.get("sensor.au_grocery_split_total") is not None
         assert hass.states.get("sensor.au_grocery_woolworths_total") is not None
@@ -78,14 +79,12 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
         assert hass.states.get("sensor.au_grocery_potential_savings") is not None
         assert hass.states.get("sensor.au_grocery_provider_status") is not None
 
-        # Add item via HA todo service
         await hass.services.async_call(
             "todo",
             "add_item",
             {"entity_id": "todo.au_grocery_list", "item": "Full Cream Milk 2L"},
             blocking=True,
         )
-        # Force immediate price lookup (instead of waiting debounce timer)
         await hass.services.async_call(
             DOMAIN,
             SERVICE_REFRESH_PRICES,
@@ -94,13 +93,13 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
         )
         await hass.async_block_till_done()
 
-        # ALDI is cheapest ($3.09 vs Woolworths $3.10 vs Coles $3.10)
-        assert float(hass.states.get("sensor.au_grocery_split_total").state) == pytest.approx(3.09)
+        # Woolworths is cheapest ($3.10 vs ALDI $3.39 vs Coles $3.40)
+        assert float(hass.states.get("sensor.au_grocery_split_total").state) == pytest.approx(3.10)
         assert float(hass.states.get("sensor.au_grocery_woolworths_total").state) == pytest.approx(
             3.10
         )
-        assert float(hass.states.get("sensor.au_grocery_coles_total").state) == pytest.approx(3.10)
-        assert float(hass.states.get("sensor.au_grocery_aldi_total").state) == pytest.approx(3.09)
+        assert float(hass.states.get("sensor.au_grocery_coles_total").state) == pytest.approx(3.40)
+        assert float(hass.states.get("sensor.au_grocery_aldi_total").state) == pytest.approx(3.39)
         assert float(hass.states.get("sensor.au_grocery_potential_savings").state) == pytest.approx(
             0.00
         )
@@ -109,10 +108,13 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
         assert provider_state.state == "ok"
         assert "candidates" not in provider_state.attributes
         assert provider_state.attributes["stores"]["woolworths"]["status"] == "ok"
+        assert provider_state.attributes["stores"]["woolworths"]["pricing_scope"] == "postcode"
+        assert provider_state.attributes["stores"]["aldi"]["pricing_scope"] == "national"
+        assert provider_state.attributes["stores"]["coles"]["pricing_scope"] == "national"
 
         # Now Coles returns 403 on forced refresh — should degrade cleanly and fall back to cache!
         mocked.get(
-            re.compile(r"https://www\.coles\.com\.au/api/bff/products/search.*"),
+            re.compile(r"https://www\.coles\.com\.au/search/products.*"),
             status=403,
             body="Forbidden",
         )
@@ -124,8 +126,7 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
         )
         await hass.async_block_till_done()
 
-        # Coles total still available from cached fallback while provider_status reflects degraded/cached
-        assert float(hass.states.get("sensor.au_grocery_coles_total").state) == pytest.approx(3.10)
+        assert float(hass.states.get("sensor.au_grocery_coles_total").state) == pytest.approx(3.40)
         degraded_state = hass.states.get("sensor.au_grocery_provider_status")
         assert degraded_state.state in {"degraded", "cached"}
         assert degraded_state.attributes["stores"]["coles"]["status"] in {"blocked", "cached"}
@@ -171,6 +172,54 @@ async def test_todo_sync_and_sensor_updates_with_live_and_fallback_cache(
         assert int(hass.states.get("todo.au_grocery_list").state) == 0
 
 
+async def test_zero_match_sensors_report_unknown_not_zero(hass: HomeAssistant) -> None:
+    """When active items exist but 0 are matched, total/savings sensors report unknown instead of 0.0."""
+    entry = _make_entry()
+    entry.add_to_hass(hass)
+
+    with aioresponses() as mocked:
+        mocked.get(
+            re.compile(r"https://www\.woolworths\.com\.au/apis/ui/Search/products.*"),
+            status=403,
+            body="Forbidden",
+            repeat=True,
+        )
+        mocked.get(
+            re.compile(r"https://www\.coles\.com\.au/search/products.*"),
+            status=403,
+            body="Forbidden",
+            repeat=True,
+        )
+        mocked.get(
+            re.compile(r"https://api\.aldi\.com\.au/v3/product-search.*"),
+            payload={"data": []},
+            repeat=True,
+        )
+
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+
+        await hass.services.async_call(
+            "todo",
+            "add_item",
+            {"entity_id": "todo.au_grocery_list", "item": "Unmatched Specialty Item"},
+            blocking=True,
+        )
+        await hass.services.async_call(
+            DOMAIN,
+            SERVICE_REFRESH_PRICES,
+            {"force": True},
+            blocking=True,
+        )
+        await hass.async_block_till_done()
+
+        assert hass.states.get("sensor.au_grocery_split_total").state == "unknown"
+        assert hass.states.get("sensor.au_grocery_woolworths_total").state == "unknown"
+        assert hass.states.get("sensor.au_grocery_coles_total").state == "unknown"
+        assert hass.states.get("sensor.au_grocery_aldi_total").state == "unknown"
+        assert hass.states.get("sensor.au_grocery_potential_savings").state == "unknown"
+
+
 async def test_byo_fallback_diagnostics_redaction_and_unload(hass: HomeAssistant) -> None:
     """When Coles direct is blocked, BYO fallback serves Coles prices; diagnostics redacts token; unload cleans up."""
     from custom_components.au_grocery_compare import async_get_config_entry_diagnostics
@@ -212,7 +261,7 @@ async def test_byo_fallback_diagnostics_redaction_and_unload(hass: HomeAssistant
             repeat=True,
         )
         mocked.get(
-            re.compile(r"https://www\.coles\.com\.au/api/bff/products/search.*"),
+            re.compile(r"https://www\.coles\.com\.au/search/products.*"),
             status=403,
             body="Forbidden",
             repeat=True,
@@ -242,18 +291,17 @@ async def test_byo_fallback_diagnostics_redaction_and_unload(hass: HomeAssistant
         )
         await hass.async_block_till_done()
 
-        # BYO Coles returned $3.05 (beating ALDI $3.09 and Woolworths $3.10)
+        # BYO Coles returned $3.05 (beating Woolworths $3.10 and ALDI $3.39)
         assert float(hass.states.get("sensor.au_grocery_coles_total").state) == pytest.approx(3.05)
         assert float(hass.states.get("sensor.au_grocery_split_total").state) == pytest.approx(3.05)
         provider_state = hass.states.get("sensor.au_grocery_provider_status")
         assert provider_state.attributes["stores"]["coles"]["source"] == "byo"
+        assert provider_state.attributes["stores"]["coles"]["pricing_scope"] == "postcode"
 
-        # Diagnostics must redact secret token
         diag = await async_get_config_entry_diagnostics(hass, entry)
         assert diag["entry_options"][CONF_BYO_TOKEN] == "**REDACTED**"
         assert secret_token not in str(diag)
 
-        # Unload cleans up entry and domain services
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()
         assert not hass.services.has_service(DOMAIN, SERVICE_REFRESH_PRICES)

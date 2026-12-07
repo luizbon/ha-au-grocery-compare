@@ -16,6 +16,8 @@ from .base import ProviderResult, RetailerThrottler, fetch_json_safely
 class ByoRestProvider:
     """Optional user-configured REST or Apify dataset provider."""
 
+    pricing_scope = "postcode"
+
     def __init__(
         self,
         session: aiohttp.ClientSession,

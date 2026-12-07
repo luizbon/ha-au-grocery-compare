@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.1.0";
+const CARD_VERSION = "0.1.1";
 
 const STORE_META = {
   woolworths: {
@@ -66,6 +66,9 @@ export function itemEffectiveStore(item) {
 export function computeShopProgress(items, storeFilter = "all") {
   let boughtCount = 0;
   let totalCount = 0;
+  let boughtMatchedCount = 0;
+  let leftCount = 0;
+  let leftMatchedCount = 0;
   let inTrolleyAud = 0;
   let leftAud = 0;
 
@@ -81,15 +84,25 @@ export function computeShopProgress(items, storeFilter = "all") {
 
     if (item.bought) {
       boughtCount += 1;
-      inTrolleyAud += lineTotal;
+      if (cand) {
+        boughtMatchedCount += 1;
+        inTrolleyAud += lineTotal;
+      }
     } else {
-      leftAud += lineTotal;
+      leftCount += 1;
+      if (cand) {
+        leftMatchedCount += 1;
+        leftAud += lineTotal;
+      }
     }
   }
 
   return {
     boughtCount,
     totalCount,
+    boughtMatchedCount,
+    leftCount,
+    leftMatchedCount,
     inTrolleyAud: Math.round(inTrolleyAud * 100) / 100,
     leftAud: Math.round(leftAud * 100) / 100,
   };
@@ -433,7 +446,10 @@ class AuGroceryCompareCard extends HTMLElement {
     const health = state.provider_health || {};
     const rows = ALL_STORE_IDS.map((id) => {
       const meta = STORE_META[id];
-      const h = health[id] || { status: "ok", source: "direct" };
+      const h = health[id] || { status: "ok", source: "direct", pricing_scope: "postcode" };
+      const scopeChip = h.pricing_scope
+        ? `<span class="meta-chip">${escapeHtml(h.pricing_scope)}</span>`
+        : "";
       const errHtml = h.last_error
         ? `<div class="health-err">${escapeHtml(h.last_error)}</div>`
         : "";
@@ -443,6 +459,7 @@ class AuGroceryCompareCard extends HTMLElement {
             <span class="store-dot" style="background:${meta.accent}"></span>
             <strong>${meta.label}</strong>
             <span class="meta-chip">${escapeHtml(h.source || "direct")}</span>
+            ${scopeChip}
           </div>
           <span class="status-tag status-${escapeHtml(h.status || "ok")}">${escapeHtml(
         h.status || "ok"
@@ -463,35 +480,58 @@ class AuGroceryCompareCard extends HTMLElement {
   _renderSummaryStrip(state) {
     const summary = state.summary || {};
     const enabled = state.enabled_stores || ALL_STORE_IDS;
-    const splitTotal = Number(summary.split_total_aud || 0);
-    const savings = Number(summary.potential_savings_aud || 0);
     const activeCount = Number(summary.total_active_items || 0);
+    const unmatchedCount = Number(summary.unmatched_count || 0);
+    const hasAnyMatch =
+      activeCount > 0 &&
+      unmatchedCount < activeCount &&
+      summary.split_total_aud !== null &&
+      summary.split_total_aud !== undefined;
+    const splitDisplay =
+      activeCount === 0
+        ? formatAud(0)
+        : hasAnyMatch
+        ? formatAud(summary.split_total_aud)
+        : "—";
+    const savings =
+      summary.potential_savings_aud !== null && summary.potential_savings_aud !== undefined
+        ? Number(summary.potential_savings_aud)
+        : null;
     const bestSingle = summary.best_single_store
       ? STORE_META[summary.best_single_store]?.short || summary.best_single_store
       : null;
 
-    const savingsBadge =
-      savings > 0.009
-        ? `<span class="save-pill">Save ${formatAud(savings)}${
-            bestSingle ? ` vs ${escapeHtml(bestSingle)}` : ""
-          }</span>`
-        : `<span class="save-pill save-neutral">${
-            activeCount > 0 ? "Best price matched" : "List empty"
-          }</span>`;
+    let savingsBadge;
+    if (activeCount === 0) {
+      savingsBadge = `<span class="save-pill save-neutral">List empty</span>`;
+    } else if (!hasAnyMatch) {
+      savingsBadge = `<span class="save-pill save-neutral">No prices matched</span>`;
+    } else if (savings !== null && savings > 0.009) {
+      savingsBadge = `<span class="save-pill">Save ${formatAud(savings)}${
+        bestSingle ? ` vs ${escapeHtml(bestSingle)}` : ""
+      }</span>`;
+    } else {
+      savingsBadge = `<span class="save-pill save-neutral">Best price matched</span>`;
+    }
 
     const storeTiles = enabled
       .map((id) => {
         const meta = STORE_META[id] || { label: id, short: id, accent: "#666" };
-        const total = summary.store_totals_aud?.[id] ?? 0;
-        const matched = summary.store_matched_counts?.[id] ?? 0;
-        const isBest = summary.best_single_store === id;
+        const rawTotal = summary.store_totals_aud?.[id];
+        const matched = Number(summary.store_matched_counts?.[id] ?? 0);
+        const hasStorePrice =
+          activeCount === 0
+            ? rawTotal !== null && rawTotal !== undefined
+            : matched > 0 && rawTotal !== null && rawTotal !== undefined;
+        const priceDisplay = hasStorePrice ? formatAud(rawTotal) : "—";
+        const isBest = matched > 0 && summary.best_single_store === id;
         return `
           <div class="store-summary-tile ${isBest ? "tile-best" : ""}" style="--store-accent:${meta.accent}">
             <div class="tile-head">
               <span class="store-dot" style="background:${meta.accent}"></span>
               <span>${meta.short}</span>
             </div>
-            <div class="tile-price">${formatAud(total)}</div>
+            <div class="tile-price">${priceDisplay}</div>
             <div class="tile-sub">${matched}/${activeCount} matched</div>
           </div>
         `;
@@ -502,7 +542,7 @@ class AuGroceryCompareCard extends HTMLElement {
       <div class="summary-strip">
         <div class="split-hero">
           <div class="hero-label">Split Basket</div>
-          <div class="hero-price">${formatAud(splitTotal)}</div>
+          <div class="hero-price">${splitDisplay}</div>
           ${savingsBadge}
         </div>
         <div class="store-tiles">${storeTiles}</div>
@@ -537,6 +577,14 @@ class AuGroceryCompareCard extends HTMLElement {
 
     const progress = computeShopProgress(items, this._storeFilter);
     const pct = progress.totalCount > 0 ? Math.round((progress.boughtCount / progress.totalCount) * 100) : 0;
+    const trolleyText =
+      progress.boughtCount > 0 && progress.boughtMatchedCount === 0
+        ? "—"
+        : formatAud(progress.inTrolleyAud);
+    const leftText =
+      progress.leftCount > 0 && progress.leftMatchedCount === 0
+        ? "—"
+        : formatAud(progress.leftAud);
 
     const filtered = items.filter((item) => {
       if (this._storeFilter === "all") return true;
@@ -581,7 +629,7 @@ class AuGroceryCompareCard extends HTMLElement {
         <div class="progress-card">
           <div class="progress-text">
             <strong>${progress.boughtCount} / ${progress.totalCount} in basket</strong>
-            <span>· ${formatAud(progress.inTrolleyAud)} in trolley · ${formatAud(progress.leftAud)} left</span>
+            <span>· ${trolleyText} in trolley · ${leftText} left</span>
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
         </div>

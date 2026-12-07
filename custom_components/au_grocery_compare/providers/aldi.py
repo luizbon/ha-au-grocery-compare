@@ -14,6 +14,7 @@ from ..models import ProductCandidate, RetailerId
 from .base import ProviderResult, RetailerThrottler, fetch_json_safely
 
 ALDI_SEARCH_URL = "https://api.aldi.com.au/v3/product-search"
+ALDI_ALLOWED_LIMITS: tuple[int, ...] = (12, 16, 24, 30, 32, 48, 60)
 _DOLLAR_RE = re.compile(r"\$\s*(\d+(?:\.\d+)?)")
 
 
@@ -24,10 +25,31 @@ def _parse_dollar_string(value: Any) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def _snap_aldi_limit(requested: int) -> int:
+    """Snap page limit to ALDI AU v3 API's strict allowed page-size set."""
+    target = max(12, requested * 2)
+    for allowed in ALDI_ALLOWED_LIMITS:
+        if allowed >= target:
+            return allowed
+    return ALDI_ALLOWED_LIMITS[-1]
+
+
+def _format_brand(raw_brand: str) -> str:
+    cleaned = raw_brand.strip()
+    if cleaned.isupper():
+        return cleaned.title()
+    return cleaned
+
+
 class AldiProvider:
-    """Polite direct adapter for ALDI AU v3 public product search catalog."""
+    """Polite direct adapter for ALDI AU v3 public product search catalog.
+
+    Note: ALDI AU's public walk-in catalog search returns national AUD pricing
+    (servicePoint filtering returns empty payloads for walk-in search).
+    """
 
     retailer = RetailerId.ALDI
+    pricing_scope = "national"
 
     def __init__(
         self,
@@ -41,11 +63,12 @@ class AldiProvider:
 
     async def search(self, query: str, postcode: str, limit: int) -> ProviderResult:
         """Query ALDI AU public search endpoint."""
+        del postcode  # ALDI AU v3 walk-in catalog search is national
         params = {
             "currency": "AUD",
             "serviceType": "walk-in",
             "q": query,
-            "limit": str(max(1, min(limit * 2, 24))),
+            "limit": str(_snap_aldi_limit(limit)),
             "offset": "0",
             "sort": "relevance",
         }
@@ -57,6 +80,7 @@ class AldiProvider:
             throttler=self._throttler,
             timeout_seconds=self._timeout,
             source="direct",
+            pricing_scope=self.pricing_scope,
         )
         if err_result is not None:
             return err_result
@@ -68,6 +92,7 @@ class AldiProvider:
             status="ok",
             candidates=candidates,
             source="direct",
+            pricing_scope=self.pricing_scope,
         )
 
     def _parse_payload(self, payload: Any, fetched_at: str, limit: int) -> list[ProductCandidate]:
@@ -105,8 +130,13 @@ class AldiProvider:
             if was_price is not None and was_price <= price_aud:
                 was_price = None
 
-            name = str(item.get("name") or "").strip()
-            brand = str(item.get("brandName") or "").strip()
+            raw_name = str(item.get("name") or "").strip()
+            brand = _format_brand(str(item.get("brandName") or ""))
+            name = (
+                f"{brand} {raw_name}".strip()
+                if brand and brand.lower() not in raw_name.lower()
+                else raw_name
+            )
             pack_size = str(item.get("sellingSize") or "").strip()
             comparison_display = str(price_obj.get("comparisonDisplay") or "")
 
@@ -130,6 +160,10 @@ class AldiProvider:
                 else "https://www.aldi.com.au/products/"
             )
 
+            # ALDI AU sets notForSale=true on all walk-in items (no online checkout);
+            # discontinued indicates unavailability in store.
+            in_stock = not bool(item.get("discontinued", False))
+
             results.append(
                 ProductCandidate(
                     retailer=self.retailer,
@@ -143,14 +177,14 @@ class AldiProvider:
                     unit_price_aud=unit_price_aud,
                     unit_measure=unit_measure,
                     unit_price_display=unit_display,
-                    in_stock=not bool(item.get("notForSale", False)),
+                    in_stock=in_stock,
                     image_url=image_url,
                     product_url=product_url,
                     source="direct",
                     fetched_at=fetched_at,
                 )
             )
-            if len(results) >= max(limit * 2, 10):
+            if len(results) >= max(limit * 2, 12):
                 break
 
         return results
