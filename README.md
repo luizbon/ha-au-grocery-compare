@@ -1,0 +1,186 @@
+# AU Grocery Compare for Home Assistant
+
+Compare Australian supermarket prices across **Woolworths**, **Coles**, and **ALDI** directly inside Home Assistant — calculate whether splitting your shop saves money, pin your preferred brands, and switch to a touch-friendly **In-Store Shopping View** while walking the aisles.
+
+One Home Assistant Marketplace (formerly HACS) install gives you **both** the custom integration (`au_grocery_compare`) and the bundled, zero-build Lovelace dashboard card (`au-grocery-compare-card`).
+
+---
+
+## Disclaimer (Unofficial Public Catalog Lookups)
+
+> **Important:** Woolworths, Coles, and ALDI Australia do **not** provide an official public consumer pricing API.
+>
+> - This integration uses polite, throttled requests against public catalog endpoints and **never** attempts CAPTCHA solving, Cloudflare/Imperva/Akamai anti-bot evasion, account login, or automated checkout.
+> - Because supermarkets change endpoints or apply bot protection (such as HTTP `403` / `429`), direct lookups may occasionally be blocked or rate-limited. When that happens, AU Grocery Compare reports provider status cleanly (`blocked` / `rate_limited`), backs off, and falls back to cached prices (up to 7 days) or your optional **BYO REST / Apify** endpoint.
+> - ALDI AU only lists a subset of everyday and Special Buys items online; items absent from ALDI's catalog cleanly display as **Not listed online**.
+
+---
+
+## Features
+
+- **1-Step Marketplace Install:** Automatically registers `/au_grocery_compare/au-grocery-compare-card.js` and adds the Lovelace module resource when running in storage mode.
+- **Native Todo List Sync (`todo.au_grocery_list`):** Works seamlessly with Home Assistant Assist voice commands ("Add full cream milk 2L to AU Grocery List"), mobile widgets, and automations.
+- **Canonical Unit-Price Normalization:** Normalizes `g`/`100g`/`kg` → `$/kg`, `mL`/`100mL`/`L` → `$/L`, `ea`/`pack` → `$/ea`, and `sheets` → `$/100 sheets` for fair cross-store comparison.
+- **Basket Optimizer & Sensors:** Computes split-store total, Woolworths/Coles/ALDI single-store totals (with coverage counts), potential savings, and per-store trolley progress.
+- **Swap & Pin Across Trips:** Tap any store cell to inspect top candidates and either **"Use this trip"** or **"Pin for future lists"**. Clearing bought items after checkout preserves your pinned brand preferences.
+- **Automatic Light & Dark Theme:** Styled with native Home Assistant CSS theme tokens plus Woolworths green, Coles red, and ALDI blue accents.
+
+---
+
+## Dashboard Card Views
+
+```text
+┌─────────────────────────────────────────────────────────────────────────┐
+│ AU Grocery Compare                                    ● Live      [ ↻ ] │
+│ [ + Add item, e.g. full cream milk 2L                        ]  [ Add ] │
+├───────────────────────────┬──────────────┬──────────────┬───────────────┤
+│ SPLIT BASKET    $24.49    │ ● Woolies    │ ● Coles      │ ● ALDI        │
+│ [ Save $3.20 vs Coles ]   │   $28.10     │   $27.69     │   $19.40      │
+│                           │   6/6 match  │   6/6 match  │   4/6 match   │
+├───────────────────────────┴──────────────┴──────────────┴───────────────┤
+│         [  Shop  ]          [  By Store  ]          [  Compare  ]       │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### 1. Shop (In-Store Checklist)
+- Store filter pills (`All`, `Woolworths`, `Coles`, `ALDI`) with live remaining item counts.
+- Progress bar & header: `3 / 8 in basket · $14.20 in trolley · $22.40 left`.
+- Large thumb-friendly rows with 44×44 touch checkboxes synced 1:1 with `todo.au_grocery_list`, quantity stepper (`− 1 +`), special/half-price tags, and quick swap icon.
+- Collapsible **In Basket** section with one-tap undo and **Clear bought** reset (preserves pinned SKUs).
+
+### 2. By Store (Planning View)
+- Groups active items into **Woolworths**, **Coles**, **ALDI**, and **Unmatched** buckets with bucket subtotals.
+- Shows runner-up savings delta (for example, `−$0.40 vs Coles`) and one-tap store override pills (`Woolies`, `Coles`, `ALDI`, `Auto`).
+
+### 3. Compare (Price Matrix + Swap & Pin Sheet)
+- Side-by-side matrix displaying pack price, was-price, canonical unit price, `HALF PRICE` / `SPECIAL` badge, `Cached` badge, `PIN` indicator, and winning store highlight.
+- Tapping any store cell opens the **Swap & Pin** sheet to switch product for this trip or pin your preferred SKU permanently.
+
+---
+
+## Installation (Home Assistant Marketplace / HACS)
+
+1. Open **HACS / Home Assistant Marketplace** in Home Assistant.
+2. Open the three-dot menu → **Custom repositories**.
+3. Add repository URL: `https://github.com/luizbon/ha-au-grocery-compare` with category **Integration**.
+4. Search for **AU Grocery Compare** and click **Download**.
+5. **Restart Home Assistant**.
+6. Go to **Settings → Devices & Services → Add Integration → AU Grocery Compare**.
+7. Enter your list name (default `AU Grocery List`), 4-digit Australian postcode (for example `2000`), and enabled supermarkets.
+8. Add the card to any Lovelace dashboard:
+   - Click **Edit Dashboard → Add Card** and search for **AU Grocery Compare**, or use YAML:
+
+```yaml
+type: custom:au-grocery-compare-card
+title: AU Grocery Compare
+```
+
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.1.0` as a JavaScript module resource.)*
+
+---
+
+## Configuration & Options Flow
+
+Every setting is managed through **Settings → Devices & Services → AU Grocery Compare → Configure** — nothing is hardcoded in cards or automations:
+
+| Option | Default | Range / Values | Description |
+|--------|---------|----------------|-------------|
+| **Australian postcode** | `2000` | 4 digits | Postcode used for store pricing & cache partitioning |
+| **Enabled supermarkets** | Woolworths, Coles, ALDI | Multi-select | Chains included in lookups and basket optimization |
+| **Default price ranking metric** | `unit_price` | `unit_price` / `pack_price` | Compare by canonical unit price (when units match) or pack price |
+| **Price cache TTL (hours)** | `12` | `1–72` | Duration before cached search results are re-fetched |
+| **Candidates kept per store** | `5` | `3–10` | Top candidates retained for one-tap Swap & Pin |
+| **Direct lookup throttle (s)** | `1.5` | `0.5–10.0` | Minimum polite delay between requests per retailer |
+| **BYO REST / Apify provider** | Disabled | Toggle + URL + Bearer token | Optional custom endpoint (`http://` or `https://` only) |
+| **Per-store BYO mode** | `none` | `none` / `fallback` / `override` | Control per store whether BYO acts as fallback or primary |
+
+---
+
+## BYO REST / Apify Provider JSON Contract
+
+When **BYO REST / Apify provider** is enabled in Options Flow, AU Grocery Compare sends a polite `GET` request to your configured endpoint:
+
+```http
+GET https://your-endpoint.example/prices?query=full+cream+milk+2L&postcode=2000&retailer=coles&limit=5
+Authorization: Bearer <optional-token>
+Accept: application/json
+```
+
+Your endpoint may return **either** a retailer-keyed JSON object **or** a flat JSON array (such as an Apify dataset run-sync response):
+
+### Format A — Keyed by Retailer
+```json
+{
+  "results": {
+    "coles": [
+      {
+        "product_id": "8150288",
+        "name": "Coles Full Cream Milk 2L",
+        "brand": "Coles",
+        "pack_size_text": "2L",
+        "price_aud": 3.10,
+        "was_price_aud": 3.50,
+        "on_special": true,
+        "unit_price_display": "$1.55 / 1L",
+        "in_stock": true,
+        "image_url": "https://example.com/milk.jpg",
+        "product_url": "https://www.coles.com.au/product/8150288"
+      }
+    ]
+  }
+}
+```
+
+### Format B — Flat Dataset Array (Apify-friendly)
+```json
+[
+  {
+    "retailer": "coles",
+    "product_id": "8150288",
+    "name": "Coles Full Cream Milk 2L",
+    "brand": "Coles",
+    "pack_size_text": "2L",
+    "price_aud": 3.10,
+    "in_stock": true
+  }
+]
+```
+
+> **Security:** BYO bearer tokens are stored in Home Assistant config entry options, redacted as `**REDACTED**` in diagnostics, never logged, and never sent over the WebSocket API. Endpoint URLs are validated to `http://` or `https://` only.
+
+---
+
+## Entities & Services
+
+### Entities
+- `todo.au_grocery_list` — 1:1 synced shopping list (`CREATE`, `UPDATE`, `DELETE`)
+- `sensor.au_grocery_split_total` (`AUD`, `measurement`)
+- `sensor.au_grocery_woolworths_total` (`AUD`, `measurement`)
+- `sensor.au_grocery_coles_total` (`AUD`, `measurement`)
+- `sensor.au_grocery_aldi_total` (`AUD`, `measurement`)
+- `sensor.au_grocery_potential_savings` (`AUD`, `measurement`)
+- `sensor.au_grocery_provider_status` (`ok` / `degraded` / `cached`, with compact per-store status attributes)
+
+### Services
+- `au_grocery_compare.refresh_prices` — Optional `force: true` to bypass fresh cache.
+- `au_grocery_compare.clear_bought` — Optional `store: woolworths | coles | aldi`; preserves pinned SKUs.
+- `au_grocery_compare.pin_product` — Pin `{query, retailer, product_id}` permanently across trips.
+
+---
+
+## Development & Testing
+
+```bash
+uv venv --python 3.13 .venv
+uv pip install --python .venv/bin/python pytest pytest-asyncio pytest-homeassistant-custom-component ruff aioresponses
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+node --check custom_components/au_grocery_compare/frontend/au-grocery-compare-card.js
+.venv/bin/pytest -v
+```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
