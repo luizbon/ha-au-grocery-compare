@@ -1,0 +1,49 @@
+[
+  {
+    "store": "Woolworths",
+    "searchTerm": "full cream milk 2L",
+    "productId": "888140",
+    "name": "Woolworths Full Cream Milk 2L",
+    "brand": "Woolworths",
+    "size": "2L",
+    "price": 3.1,
+    "wasPrice": null,
+    "isSpecial": false,
+    "unitPrice": 1.55,
+    "unit": "1L",
+    "inStock": true,
+    "imageUrl": "https://cdn0.woolworths.media/content/wowproductimages/small/888140.jpg",
+    "url": "https://www.woolworths.com.au/shop/productdetails/888140/woolworths-full-cream-milk"
+  },
+  {
+    "store": "Woolworths",
+    "searchTerm": "full cream milk 2L",
+    "productId": "107379",
+    "name": "Dairy Farmers Full Cream Milk 2L",
+    "brand": "Dairy Farmers",
+    "size": "2L",
+    "price": 4.2,
+    "wasPrice": 4.8,
+    "isSpecial": true,
+    "specialType": "Special",
+    "cupString": "$2.10 / 1L",
+    "inStock": true,
+    "imageUrl": "https://cdn0.woolworths.media/content/wowproductimages/small/107379.jpg",
+    "url": "https://www.woolworths.com.au/shop/productdetails/107379/dairy-farmers-full-cream-milk"
+  },
+  {
+    "store": "Coles",
+    "searchTerm": "full cream milk 2L",
+    "productId": "439693",
+    "name": "Coles Full Cream Milk 2L",
+    "brand": "Coles",
+    "size": "2L",
+    "price": 3.4,
+    "wasPrice": null,
+    "isSpecial": false,
+    "unitPrice": 1.7,
+    "unit": "1L",
+    "inStock": true,
+    "url": "https://www.coles.com.au/product/439693"
+  }
+]

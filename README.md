@@ -20,8 +20,9 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 |----------|----------------------|---------------|-------|
 | **ALDI AU** | Works directly (`api.aldi.com.au/v3/product-search`) | **National** | Returns live AUD prices, unit prices, pack sizes, and images for ALDI's online walk-in catalog. Postcode is not used by ALDI's walk-in search API. |
 | **Coles AU** | Works directly when unchallenged (`coles.com.au/search/products` SSR) | **National** (default catalog) | Parses embedded Next.js product JSON politely. Rapid or datacenter requests may trigger an Imperva challenge, which cleanly reports `blocked` and falls back to cache or optional **BYO REST / Apify**. |
-| **Woolworths AU** | Typically **blocked** (`HTTP 403` Akamai edge) on non-browser HTTP clients | **Postcode** | Sends configured postcode, never attempts Akamai evasion, and reports `blocked` cleanly. Configure **BYO REST / Apify** in Options Flow (set Woolworths mode to `fallback` or `override`) for reliable Woolworths prices. |
-| **BYO REST / Apify** | User-controlled endpoint | **Postcode** | Receives `query`, `postcode`, `retailer`, and `limit` on every request; can run as `fallback` or `override` per store. |
+| **Woolworths AU** | Typically **blocked** (`HTTP 403` Akamai edge) on non-browser HTTP clients | **Postcode** | Sends configured postcode, never attempts Akamai evasion, and reports `blocked` cleanly. Enable native **Apify** (recommended, free tier works with `Woolworths only` routing) or **Custom REST** in Options Flow for live Woolworths prices. |
+| **Apify (Native)** | First-class Apify API v2 `run-sync-get-dataset-items` client | **Postcode** | Paste your Apify API token straight into Options Flow — no external wrapper server needed. Defaults to `Woolworths only` routing so ALDI & Coles stay free and direct. |
+| **Custom REST (BYO)** | User-controlled HTTP/HTTPS endpoint | **Postcode** | Receives `query`, `postcode`, `retailer`, and `limit` on every request; supports `Woolworths only`, `Blocked fallback`, or `All enabled stores` routing. |
 
 ---
 
@@ -84,7 +85,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.1.1` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.1.2` as a JavaScript module resource.)*
 
 ---
 
@@ -100,14 +101,32 @@ Every setting is managed through **Settings → Devices & Services → AU Grocer
 | **Price cache TTL (hours)** | `12` | `1–72` | Duration before cached search results are re-fetched |
 | **Candidates kept per store** | `5` | `3–10` | Top candidates retained for one-tap Swap & Pin |
 | **Direct lookup throttle (s)** | `1.5` | `0.5–10.0` | Minimum polite delay between requests per retailer |
-| **BYO REST / Apify provider** | Disabled | Toggle + URL + Bearer token | Optional custom endpoint (`http://` or `https://` only) |
-| **Per-store BYO mode** | `none` | `none` / `fallback` / `override` | Control per store whether BYO acts as fallback or primary |
+| **External price provider** | `disabled` | `disabled` / `apify` / `custom_rest` | Choose native Apify API v2 or a self-hosted Custom REST endpoint |
+| **External provider store routing** | `woolworths_only` | `woolworths_only` / `blocked_fallback` / `all_enabled` | Keep ALDI & Coles free/direct (`woolworths_only`), auto-fallback only when blocked (`blocked_fallback`), or route all stores |
+| **External provider timeout (s)** | `35` | `10–90` | Separate timeout for Apify actor runs and Custom REST calls |
+| **Apify Actor ID** | `serenido~au-supermarket-prices` | `owner~actor-name` | Any compatible AU supermarket Apify actor (`owner/actor` is normalized to `owner~actor`) |
+| **Custom REST endpoint URL** | *(empty)* | `http://` or `https://` | Used when **External price provider** is `custom_rest` |
+| **Apify / Custom REST API token** | *(empty)* | Masked secret | Sent only via `Authorization: Bearer` header; leave blank on save to keep existing token |
 
 ---
 
-## BYO REST / Apify Provider JSON Contract
+## Woolworths via Apify (Free Tier — No Wrapper Server Needed)
 
-When **BYO REST / Apify provider** is enabled in Options Flow, AU Grocery Compare sends a polite `GET` request to your configured endpoint:
+Because Woolworths blocks non-browser HTTP requests with Akamai (`HTTP 403`), v0.1.2 includes a native **Apify API v2** provider built straight into Options Flow:
+
+1. Create a free [Apify](https://apify.com/) account and copy your Personal API Token from **Apify Console → Settings → Integrations**.
+2. In Home Assistant, open **Settings → Devices & Services → AU Grocery Compare → Configure**.
+3. Set **External price provider** to **Apify (native API v2 token)**.
+4. Keep **External provider store routing** on **Woolworths only** (keeps ALDI and Coles direct & free!) or choose **Blocked fallback** if you also want automatic fallback whenever Coles hits an Imperva challenge.
+5. Keep the default **Apify Actor ID** (`serenido~au-supermarket-prices`) or enter any compatible AU supermarket actor ID (`owner~actor-name`), paste your **API token**, and click **Submit**.
+
+> **Keeping Apify Free-Tier Usage Minimal:** AU Grocery Compare caches successful search results in Home Assistant `.storage` for `cache_ttl_hours` (default `12 h`, adjustable up to `72 h`). Routine refreshes skip fresh cache entries and never burn extra Apify runs unless you explicitly force a refresh. If Apify hits a monthly credit limit (`HTTP 402`), AU Grocery Compare reports `quota_exceeded` in Provider Health and falls back cleanly to cached prices (up to 7 days).
+
+---
+
+## Custom REST (BYO) Provider JSON Contract
+
+When **External price provider** is set to **Custom REST endpoint** in Options Flow, AU Grocery Compare sends a polite `GET` request to your configured endpoint:
 
 ```http
 GET https://your-endpoint.example/prices?query=full+cream+milk+2L&postcode=2000&retailer=coles&limit=5

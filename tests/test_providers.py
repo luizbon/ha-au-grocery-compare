@@ -65,7 +65,7 @@ async def test_woolworths_provider_classifies_akamai_403_with_byo_hint() -> None
     assert result.status == "blocked"
     assert result.candidates == []
     assert result.error is not None
-    assert "BYO" in result.error
+    assert "Apify" in result.error and "Custom REST" in result.error
 
 
 async def test_coles_provider_parses_next_data_ssr_html() -> None:
@@ -153,11 +153,11 @@ async def test_coles_provider_classifies_403_429_html_challenge_and_timeout_with
             r_timeout = await provider.search("milk", postcode="2000", limit=5)
 
     assert r_403.status == "blocked"
-    assert r_403.error is not None and "BYO" in r_403.error
+    assert r_403.error is not None and "Apify" in r_403.error and "Custom REST" in r_403.error
     assert r_403.candidates == []
     assert r_429.status == "rate_limited"
     assert r_html.status == "blocked"
-    assert r_html.error is not None and "BYO" in r_html.error
+    assert r_html.error is not None and "Apify" in r_html.error and "Custom REST" in r_html.error
     assert r_timeout.status == "error"
 
 

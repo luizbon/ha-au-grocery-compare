@@ -18,6 +18,7 @@ from .const import (
     BYO_MODE_FALLBACK,
     BYO_MODE_NONE,
     BYO_MODE_OVERRIDE,
+    CONF_APIFY_ACTOR_ID,
     CONF_BYO_ALDI_MODE,
     CONF_BYO_COLES_MODE,
     CONF_BYO_ENABLED,
@@ -26,15 +27,20 @@ from .const import (
     CONF_BYO_WOOLWORTHS_MODE,
     CONF_CACHE_TTL_HOURS,
     CONF_ENABLED_STORES,
+    CONF_EXTERNAL_PROVIDER_MODE,
+    CONF_EXTERNAL_ROUTING,
+    CONF_EXTERNAL_TIMEOUT_SECONDS,
     CONF_LIST_NAME,
     CONF_MAX_CANDIDATES,
     CONF_POSTCODE,
     CONF_RANKING_MODE,
     CONF_STALE_FALLBACK_DAYS,
     CONF_THROTTLE_SECONDS,
+    DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_ENABLED_STORES,
+    DEFAULT_EXTERNAL_TIMEOUT_SECONDS,
     DEFAULT_LIST_NAME,
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_POSTCODE,
@@ -42,6 +48,12 @@ from .const import (
     DEFAULT_STALE_FALLBACK_DAYS,
     DEFAULT_THROTTLE_SECONDS,
     DOMAIN,
+    EXTERNAL_MODE_APIFY,
+    EXTERNAL_MODE_CUSTOM_REST,
+    EXTERNAL_MODE_DISABLED,
+    ROUTING_ALL_ENABLED,
+    ROUTING_BLOCKED_FALLBACK,
+    ROUTING_WOOLWORTHS_ONLY,
 )
 from .matcher import normalize_query, rank_candidates
 from .models import (
@@ -55,6 +67,7 @@ from .models import (
 from .optimizer import optimize_basket
 from .providers import (
     AldiProvider,
+    ApifyProvider,
     ByoRestProvider,
     ColesProvider,
     PriceProvider,
@@ -161,31 +174,76 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         return max(0.0, float(self._get_opt(CONF_THROTTLE_SECONDS, DEFAULT_THROTTLE_SECONDS)))
 
     @property
+    def external_provider_mode(self) -> str:
+        """Return active external provider mode ('disabled', 'apify', or 'custom_rest')."""
+        explicit = self._get_opt(CONF_EXTERNAL_PROVIDER_MODE, None)
+        if explicit in (EXTERNAL_MODE_DISABLED, EXTERNAL_MODE_APIFY, EXTERNAL_MODE_CUSTOM_REST):
+            return str(explicit)
+        # Seamless migration for v0.1.0 / v0.1.1 configs using legacy byo_enabled
+        if bool(self._get_opt(CONF_BYO_ENABLED, False)) and self.byo_url:
+            return EXTERNAL_MODE_CUSTOM_REST
+        return EXTERNAL_MODE_DISABLED
+
+    @property
+    def external_routing(self) -> str:
+        """Configured external provider store routing mode."""
+        return str(self._get_opt(CONF_EXTERNAL_ROUTING, ROUTING_WOOLWORTHS_ONLY))
+
+    @property
+    def external_timeout_seconds(self) -> float:
+        """Configured timeout for Apify / Custom REST calls."""
+        return max(
+            10.0,
+            float(self._get_opt(CONF_EXTERNAL_TIMEOUT_SECONDS, DEFAULT_EXTERNAL_TIMEOUT_SECONDS)),
+        )
+
+    @property
+    def apify_actor_id(self) -> str:
+        """Configured Apify actor ID."""
+        return str(self._get_opt(CONF_APIFY_ACTOR_ID, DEFAULT_APIFY_ACTOR_ID)).strip()
+
+    @property
     def byo_enabled(self) -> bool:
-        """Whether optional BYO REST / Apify provider is enabled."""
-        return bool(self._get_opt(CONF_BYO_ENABLED, False))
+        """Whether an external provider (Apify or Custom REST) is active."""
+        return self.external_provider_mode != EXTERNAL_MODE_DISABLED
 
     @property
     def byo_url(self) -> str:
-        """Configured BYO endpoint URL."""
+        """Configured Custom REST endpoint URL."""
         return str(self._get_opt(CONF_BYO_URL, "")).strip()
 
     @property
     def byo_token(self) -> str | None:
-        """Configured BYO auth token (kept internal; never exposed to frontend)."""
+        """Configured Apify / Custom REST bearer token (kept internal; never exposed to frontend)."""
         token = str(self._get_opt(CONF_BYO_TOKEN, "")).strip()
         return token or None
 
     def byo_mode_for(self, retailer: RetailerId) -> str:
-        """Return BYO mode ('none', 'fallback', 'override') for a store."""
-        if not self.byo_enabled or not self.byo_url:
+        """Return effective external routing ('none', 'fallback', 'override') for a store."""
+        mode = self.external_provider_mode
+        if mode == EXTERNAL_MODE_DISABLED:
             return BYO_MODE_NONE
-        key_map = {
-            RetailerId.WOOLWORTHS: CONF_BYO_WOOLWORTHS_MODE,
-            RetailerId.COLES: CONF_BYO_COLES_MODE,
-            RetailerId.ALDI: CONF_BYO_ALDI_MODE,
-        }
-        return str(self._get_opt(key_map[retailer], BYO_MODE_NONE))
+        if mode == EXTERNAL_MODE_CUSTOM_REST and not self.byo_url:
+            return BYO_MODE_NONE
+        if mode == EXTERNAL_MODE_APIFY and (not self.apify_actor_id or not self.byo_token):
+            return BYO_MODE_NONE
+
+        # Legacy v0.1.0/v0.1.1 per-store override keys when external_provider_mode wasn't set yet
+        if CONF_EXTERNAL_PROVIDER_MODE not in self.entry.options:
+            key_map = {
+                RetailerId.WOOLWORTHS: CONF_BYO_WOOLWORTHS_MODE,
+                RetailerId.COLES: CONF_BYO_COLES_MODE,
+                RetailerId.ALDI: CONF_BYO_ALDI_MODE,
+            }
+            return str(self._get_opt(key_map[retailer], BYO_MODE_NONE))
+
+        routing = self.external_routing
+        if routing == ROUTING_ALL_ENABLED:
+            return BYO_MODE_OVERRIDE
+        if routing == ROUTING_BLOCKED_FALLBACK:
+            return BYO_MODE_FALLBACK
+        # Default: woolworths_only (keeps ALDI & Coles direct/free)
+        return BYO_MODE_OVERRIDE if retailer == RetailerId.WOOLWORTHS else BYO_MODE_NONE
 
     def _rebuild_throttlers(self) -> None:
         interval = self.throttle_seconds
@@ -200,14 +258,24 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             return ColesProvider(session, throttler=throttler)
         return AldiProvider(session, throttler=throttler)
 
-    def _build_byo_provider(self, retailer: RetailerId) -> ByoRestProvider:
+    def _build_external_provider(self, retailer: RetailerId) -> PriceProvider:
         session = async_get_clientsession(self.hass)
+        if self.external_provider_mode == EXTERNAL_MODE_APIFY:
+            return ApifyProvider(
+                session=session,
+                retailer=retailer,
+                actor_id=self.apify_actor_id,
+                token=self.byo_token or "",
+                throttler=self._throttlers[retailer],
+                timeout_seconds=self.external_timeout_seconds,
+            )
         return ByoRestProvider(
             session=session,
             retailer=retailer,
             endpoint_url=self.byo_url,
             token=self.byo_token,
             throttler=self._throttlers[retailer],
+            timeout_seconds=self.external_timeout_seconds,
         )
 
     async def async_initialize(self) -> None:
@@ -269,7 +337,10 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
     def overall_provider_status(self) -> str:
         """Compute rolled-up provider health ('ok', 'cached', or 'degraded')."""
         statuses = [self.provider_health[r].status for r in self.enabled_stores]
-        if any(s in {"blocked", "rate_limited", "error"} for s in statuses):
+        if any(
+            s in {"blocked", "rate_limited", "error", "auth_error", "quota_exceeded"}
+            for s in statuses
+        ):
             return "degraded"
         if any(s == "cached" for s in statuses):
             return "cached"
@@ -284,6 +355,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             "enabled_stores": [str(s) for s in self.enabled_stores],
             "ranking_mode": self.ranking_mode,
             "byo_enabled": self.byo_enabled,
+            "external_provider_mode": self.external_provider_mode,
+            "external_routing": self.external_routing,
             "overall_provider_status": self.overall_provider_status,
             "provider_health": {str(r): self.provider_health[r].to_dict() for r in ALL_RETAILERS},
             "items": [item.to_dict() for item in self.store.items],
@@ -350,7 +423,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         byo_mode = self.byo_mode_for(retailer)
         result: ProviderResult
         if byo_mode == BYO_MODE_OVERRIDE:
-            result = await self._build_byo_provider(retailer).search(
+            result = await self._build_external_provider(retailer).search(
                 query, self.postcode, self.max_candidates
             )
         else:
@@ -358,11 +431,14 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 query, self.postcode, self.max_candidates
             )
             if byo_mode == BYO_MODE_FALLBACK and (result.status != "ok" or not result.candidates):
-                byo_result = await self._build_byo_provider(retailer).search(
+                ext_result = await self._build_external_provider(retailer).search(
                     query, self.postcode, self.max_candidates
                 )
-                if byo_result.status == "ok":
-                    result = byo_result
+                if ext_result.status == "ok" or ext_result.status in {
+                    "auth_error",
+                    "quota_exceeded",
+                }:
+                    result = ext_result
 
         if result.status == "ok":
             self.store.set_cache(retailer, self.postcode, normalized_query, result.candidates)
