@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up AU Grocery Compare",
+        "description": "Configure your grocery shopping list, Australian postcode, and supermarkets to compare.",
+        "data": {
+          "list_name": "Shopping list name",
+          "postcode": "Australian postcode (4 digits)",
+          "enabled_stores": "Enabled supermarkets"
+        }
+      }
+    },
+    "error": {
+      "invalid_postcode": "Enter a valid 4-digit Australian postcode (for example, 2000).",
+      "no_stores_selected": "Select at least one supermarket to compare."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "AU Grocery Compare Options",
+        "description": "Adjust store selection, ranking metric, caching, request throttling, or an optional BYO REST / Apify price endpoint.",
+        "data": {
+          "postcode": "Australian postcode (4 digits)",
+          "enabled_stores": "Enabled supermarkets",
+          "ranking_mode": "Default price ranking metric",
+          "cache_ttl_hours": "Price cache TTL (hours)",
+          "max_candidates": "Candidates kept per store",
+          "throttle_seconds": "Direct lookup throttle interval (seconds)",
+          "byo_enabled": "Enable BYO REST / Apify provider",
+          "byo_url": "BYO endpoint URL (http:// or https://)",
+          "byo_token": "BYO bearer token (leave blank to keep existing)",
+          "byo_woolworths_mode": "Woolworths BYO mode",
+          "byo_coles_mode": "Coles BYO mode",
+          "byo_aldi_mode": "ALDI BYO mode"
+        }
+      }
+    },
+    "error": {
+      "invalid_postcode": "Enter a valid 4-digit Australian postcode (for example, 2000).",
+      "no_stores_selected": "Select at least one supermarket to compare.",
+      "invalid_byo_url": "Enter a valid http:// or https:// URL when BYO provider is enabled."
+    }
+  }
+}

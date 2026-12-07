@@ -1,0 +1,301 @@
+"""WebSocket API for AU Grocery Compare custom Lovelace card."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import voluptuous as vol
+from homeassistant.components import websocket_api
+from homeassistant.core import HomeAssistant, callback
+
+from .const import (
+    DOMAIN,
+    WS_ADD_ITEM,
+    WS_CLEAR_BOUGHT,
+    WS_REFRESH,
+    WS_REMOVE_ITEM,
+    WS_SELECT_CANDIDATE,
+    WS_SUBSCRIBE,
+    WS_TOGGLE_BOUGHT,
+    WS_UNPIN_MATCH,
+    WS_UPDATE_ITEM,
+)
+from .coordinator import GroceryCompareCoordinator
+
+_RETAILER_VALUES = vol.In(["woolworths", "coles", "aldi"])
+
+
+def _resolve_coordinator(
+    hass: HomeAssistant, entry_id: str | None = None
+) -> GroceryCompareCoordinator | None:
+    entries: dict[str, GroceryCompareCoordinator] = hass.data.get(DOMAIN, {})
+    if not entries:
+        return None
+    if entry_id:
+        return entries.get(entry_id)
+    return next(iter(entries.values()))
+
+
+def async_register_websocket_commands(hass: HomeAssistant) -> None:
+    """Register all AU Grocery Compare WebSocket commands once."""
+    if hass.data.get(f"{DOMAIN}_ws_registered"):
+        return
+    hass.data[f"{DOMAIN}_ws_registered"] = True
+
+    websocket_api.async_register_command(hass, ws_subscribe)
+    websocket_api.async_register_command(hass, ws_add_item)
+    websocket_api.async_register_command(hass, ws_update_item)
+    websocket_api.async_register_command(hass, ws_toggle_bought)
+    websocket_api.async_register_command(hass, ws_remove_item)
+    websocket_api.async_register_command(hass, ws_clear_bought)
+    websocket_api.async_register_command(hass, ws_select_candidate)
+    websocket_api.async_register_command(hass, ws_unpin_match)
+    websocket_api.async_register_command(hass, ws_refresh)
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SUBSCRIBE,
+        vol.Optional("entry_id"): str,
+    }
+)
+@callback
+def ws_subscribe(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Subscribe to live AU Grocery Compare state pushes."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+
+    @callback
+    def _send_update(payload: dict[str, Any]) -> None:
+        connection.send_message(websocket_api.event_message(msg["id"], payload))
+
+    unsub = coordinator.add_ws_listener(_send_update)
+    connection.subscriptions[msg["id"]] = unsub
+    connection.send_result(msg["id"])
+    _send_update(coordinator.get_frontend_payload())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_ADD_ITEM,
+        vol.Required("name"): str,
+        vol.Optional("quantity", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_add_item(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Add an item to the shopping list."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    try:
+        item = await coordinator.async_add_item(msg["name"], quantity=msg["quantity"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_input", str(err))
+        return
+    connection.send_result(msg["id"], {"uid": item.uid, "item": item.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_UPDATE_ITEM,
+        vol.Required("uid"): str,
+        vol.Optional("name"): str,
+        vol.Optional("quantity"): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+        vol.Optional("selected_store"): vol.Any(None, "", _RETAILER_VALUES),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_update_item(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Update item name, quantity, or store override."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+
+    clear_override = "selected_store" in msg and msg["selected_store"] in (None, "")
+    try:
+        item = await coordinator.async_update_item(
+            msg["uid"],
+            name=msg.get("name"),
+            quantity=msg.get("quantity"),
+            selected_store=msg.get("selected_store") if not clear_override else None,
+            clear_store_override=clear_override,
+        )
+    except KeyError as err:
+        connection.send_error(msg["id"], "not_found", str(err))
+        return
+    connection.send_result(msg["id"], {"item": item.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_TOGGLE_BOUGHT,
+        vol.Required("uid"): str,
+        vol.Required("bought"): bool,
+        vol.Optional("bought_store"): vol.Any(None, _RETAILER_VALUES),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_toggle_bought(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Toggle bought/unbought state on an item."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    try:
+        item = await coordinator.async_toggle_bought(
+            msg["uid"],
+            bought=msg["bought"],
+            bought_store=msg.get("bought_store"),
+        )
+    except KeyError as err:
+        connection.send_error(msg["id"], "not_found", str(err))
+        return
+    connection.send_result(msg["id"], {"item": item.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_REMOVE_ITEM,
+        vol.Required("uid"): str,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_remove_item(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Remove an item from the shopping list."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    removed = await coordinator.async_remove_item(msg["uid"])
+    connection.send_result(msg["id"], {"removed": removed})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_CLEAR_BOUGHT,
+        vol.Optional("store"): vol.Any(None, _RETAILER_VALUES),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_clear_bought(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Clear bought items (optionally for one store) while preserving pinned SKUs."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    removed = await coordinator.async_clear_bought(msg.get("store"))
+    connection.send_result(msg["id"], {"removed": removed})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SELECT_CANDIDATE,
+        vol.Required("uid"): str,
+        vol.Required("retailer"): _RETAILER_VALUES,
+        vol.Required("product_id"): str,
+        vol.Optional("pin", default=False): bool,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_select_candidate(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Select an alternative candidate for this trip and optionally pin permanently."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    try:
+        item = await coordinator.async_select_candidate(
+            msg["uid"],
+            msg["retailer"],
+            msg["product_id"],
+            pin=msg["pin"],
+        )
+    except KeyError as err:
+        connection.send_error(msg["id"], "not_found", str(err))
+        return
+    connection.send_result(msg["id"], {"item": item.to_dict()})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_UNPIN_MATCH,
+        vol.Required("normalized_query"): str,
+        vol.Required("retailer"): _RETAILER_VALUES,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_unpin_match(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Remove a pinned SKU for a normalized query and retailer."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    removed = await coordinator.async_unpin_match(msg["normalized_query"], msg["retailer"])
+    connection.send_result(msg["id"], {"unpinned": removed})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_REFRESH,
+        vol.Optional("uid"): str,
+        vol.Optional("force", default=False): bool,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_refresh(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Refresh prices for one item or the entire active list."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    await coordinator.async_refresh_prices(uid=msg.get("uid"), force=msg["force"])
+    connection.send_result(msg["id"], coordinator.get_frontend_payload())
