@@ -1,0 +1,52 @@
+{
+  "results": [
+    {
+      "_type": "PRODUCT",
+      "id": 8150288,
+      "name": "Full Cream Milk",
+      "brand": "Coles",
+      "size": "2L",
+      "availability": true,
+      "pricing": {
+        "now": 3.1,
+        "was": 0,
+        "comparable": "$1.55/ 1L",
+        "unit": {
+          "price": 1.55,
+          "ofMeasureQuantity": 1,
+          "ofMeasureUnits": "l"
+        },
+        "promotionType": null
+      },
+      "imageUris": [
+        {
+          "uri": "/8/8150288.jpg"
+        }
+      ]
+    },
+    {
+      "_type": "PRODUCT",
+      "id": 2345678,
+      "name": "Full Cream Milk",
+      "brand": "Pauls",
+      "size": "2L",
+      "availability": true,
+      "pricing": {
+        "now": 3.9,
+        "was": 4.6,
+        "comparable": "$1.95/ 1L",
+        "unit": {
+          "price": 1.95,
+          "ofMeasureQuantity": 1,
+          "ofMeasureUnits": "l"
+        },
+        "promotionType": "SPECIAL"
+      },
+      "imageUris": [
+        {
+          "uri": "/2/2345678.jpg"
+        }
+      ]
+    }
+  ]
+}

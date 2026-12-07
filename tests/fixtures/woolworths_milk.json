@@ -1,0 +1,40 @@
+{
+  "Products": [
+    {
+      "Products": [
+        {
+          "Stockcode": 888140,
+          "DisplayName": "Woolworths Full Cream Milk 2L",
+          "Name": "Woolworths Full Cream Milk",
+          "Brand": "Woolworths",
+          "PackageSize": "2L",
+          "Price": 3.1,
+          "WasPrice": 3.1,
+          "IsOnSpecial": false,
+          "CupPrice": 1.55,
+          "CupMeasure": "1L",
+          "CupString": "$1.55 / 1L",
+          "IsInStock": true,
+          "SmallImageFile": "https://cdn0.woolworths.media/content/wowproductimages/small/888140.jpg",
+          "UrlFriendlyName": "woolworths-full-cream-milk"
+        },
+        {
+          "Stockcode": 107379,
+          "DisplayName": "Dairy Farmers Full Cream Milk 2L",
+          "Name": "Dairy Farmers Full Cream Milk",
+          "Brand": "Dairy Farmers",
+          "PackageSize": "2L",
+          "Price": 4.2,
+          "WasPrice": 4.8,
+          "IsOnSpecial": true,
+          "CupPrice": 2.1,
+          "CupMeasure": "1L",
+          "CupString": "$2.10 / 1L",
+          "IsInStock": true,
+          "SmallImageFile": "https://cdn0.woolworths.media/content/wowproductimages/small/107379.jpg",
+          "UrlFriendlyName": "dairy-farmers-full-cream-milk"
+        }
+      ]
+    }
+  ]
+}

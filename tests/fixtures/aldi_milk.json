@@ -1,0 +1,24 @@
+{
+  "data": [
+    {
+      "sku": "000000000000401234",
+      "name": "Farmdale Full Cream Milk 2L",
+      "brandName": "Farmdale",
+      "sellingSize": "2L",
+      "notForSale": false,
+      "urlSlugText": "farmdale-full-cream-milk-2l",
+      "price": {
+        "amount": 309,
+        "amountRelevantDisplay": "$3.09",
+        "comparison": 155,
+        "comparisonDisplay": "$1.55 per 1L",
+        "wasPriceDisplay": null
+      },
+      "assets": [
+        {
+          "url": "https://dm.apac.cms.aldi.cx/is/image/aldiprodpac/401234/{width}/{slug}"
+        }
+      ]
+    }
+  ]
+}
