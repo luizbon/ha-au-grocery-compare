@@ -593,12 +593,18 @@ class AuGroceryCompareCard extends HTMLElement {
     const bestSingle = summary.best_single_store
       ? STORE_META[summary.best_single_store]?.short || summary.best_single_store
       : null;
+    const bestSingleTotal = summary.store_totals_aud?.[summary.best_single_store];
+    const singleStoreSavings = summary.best_single_store_complete && bestSingleTotal != null
+      ? Number(summary.split_total_aud) - Number(bestSingleTotal)
+      : 0;
 
     let savingsBadge;
     if (activeCount === 0) {
       savingsBadge = `<span class="save-pill save-neutral">List empty</span>`;
     } else if (!hasAnyMatch) {
       savingsBadge = `<span class="save-pill save-neutral">No prices matched</span>`;
+    } else if (singleStoreSavings > 0.009) {
+      savingsBadge = `<span class="save-pill">Save ${formatAud(singleStoreSavings)} all at ${escapeHtml(bestSingle)}</span>`;
     } else if (savings !== null && savings > 0.009) {
       savingsBadge = `<span class="save-pill">Save ${formatAud(savings)}${
         bestSingle ? ` vs ${escapeHtml(bestSingle)}` : ""

@@ -311,13 +311,20 @@ assert.deepEqual(sentCommands.at(-1), {{
 offer.applied_for_trip = true;
 card._state.summary.trip_discount_rates = {{ coles: 0.10 }};
 card._state.summary.single_store_discount_rates = {{ coles: 0.10 }};
-card._state.summary.split_total_aud = 171;
+card._state.summary.split_total_aud = 175.2;
 card._state.summary.store_totals_aud.coles = 171;
+card._state.summary.best_single_store = "coles";
+card._state.summary.best_single_store_complete = true;
 card._render();
 html = card.shadowRoot.innerHTML;
 assert.ok(html.includes("$171.00 left"));
 assert.ok(html.includes("\N{MINUS SIGN}14.5%"));
 assert.ok(html.includes('aria-pressed="true"'));
+assert.ok(html.includes("Save $4.20 all at Coles"));
+await press("apply");
+assert.deepEqual(sentCommands.at(-1), {{
+  type: "au_grocery_compare/set_monthly_discount_trip", retailer: "coles", apply: false,
+}});
 card._activeTab = "compare";
 card._render();
 html = card.shadowRoot.innerHTML;
