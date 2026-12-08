@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.3.1";
+const CARD_VERSION = "0.3.2";
 
 const SUGGEST_MIN_CHARS = 3;
 const SUGGEST_DEBOUNCE_MS = 450;
