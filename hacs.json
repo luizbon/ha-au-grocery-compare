@@ -1,5 +1,6 @@
 {
   "name": "AU Grocery Compare",
+  "country": "AU",
   "render_readme": true,
   "homeassistant": "2024.12.0"
 }

@@ -48,6 +48,8 @@ from .const import (
 from .providers import normalize_apify_actor_id
 from .store_options import is_valid_postcode
 
+_APIFY_SETUP_URL = "https://github.com/luizbon/ha-au-grocery-compare#set-up-apify"
+
 _STORE_OPTIONS = [
     selector.SelectOptionDict(value="woolworths", label="Woolworths"),
     selector.SelectOptionDict(value="coles", label="Coles"),
@@ -133,7 +135,12 @@ class AuGroceryCompareConfigFlow(ConfigFlow, domain=DOMAIN):
                 ),
             }
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"apify_setup_url": _APIFY_SETUP_URL},
+        )
 
     @staticmethod
     @callback
@@ -315,4 +322,9 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=schema,
+            errors=errors,
+            description_placeholders={"apify_setup_url": _APIFY_SETUP_URL},
+        )
