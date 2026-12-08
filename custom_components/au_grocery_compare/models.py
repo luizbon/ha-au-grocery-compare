@@ -241,6 +241,8 @@ class GroceryItem:
     matches: dict[RetailerId, ProductCandidate] = field(default_factory=dict)
     candidates: dict[RetailerId, list[ProductCandidate]] = field(default_factory=dict)
     pinned: dict[RetailerId, str] = field(default_factory=dict)
+    # Products chosen for this item only (picked from a suggestion); they outlast refreshes.
+    preferred: dict[RetailerId, str] = field(default_factory=dict)
     selected_store: RetailerId | None = None
     manual_store_override: bool = False
 
@@ -268,6 +270,7 @@ class GroceryItem:
                 str(k): [candidate_payload(c) for c in v] for k, v in self.candidates.items()
             },
             "pinned": {str(k): v for k, v in self.pinned.items()},
+            "preferred": {str(k): v for k, v in self.preferred.items()},
             "selected_store": str(self.selected_store) if self.selected_store else None,
             "manual_store_override": bool(self.manual_store_override),
         }
@@ -294,6 +297,7 @@ class GroceryItem:
                 for k, v in data.get("candidates", {}).items()
             },
             pinned={RetailerId(k): str(v) for k, v in data.get("pinned", {}).items()},
+            preferred={RetailerId(k): str(v) for k, v in data.get("preferred", {}).items()},
             selected_store=RetailerId(selected_store_raw) if selected_store_raw else None,
             manual_store_override=bool(data.get("manual_store_override", False)),
         )

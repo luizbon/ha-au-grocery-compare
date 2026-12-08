@@ -32,6 +32,8 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 - **Native Todo List Sync (`todo.au_grocery_list`):** Works seamlessly with Home Assistant Assist voice commands ("Add full cream milk 2L to AU Grocery List"), mobile widgets, and automations.
 - **Canonical Unit-Price Normalization:** Normalizes `g`/`100g`/`kg` → `$/kg`, `mL`/`100mL`/`L` → `$/L`, `ea`/`pack` → `$/ea`, and `sheets` → `$/100 sheets` for fair cross-store comparison.
 - **Basket Optimizer & Sensors:** Computes split-store total, Woolworths/Coles/ALDI single-store totals (with coverage counts), potential savings, and per-store trolley progress.
+- **Store Options on the Card:** A ⚙ pop-up sheet for supermarkets, postcode, ranking, discounts and monthly vouchers.
+- **Lookup As You Type:** Product suggestions from ALDI and Coles under the quick-add box; never uses Apify credits.
 - **Swap & Pin Across Trips:** Tap any store cell to inspect top candidates and either **"Use this trip"** or **"Pin for future lists"**. Clearing bought items after checkout preserves your pinned brand preferences.
 - **Automatic Light & Dark Theme:** Styled with native Home Assistant CSS theme tokens plus Woolworths green, Coles red, and ALDI blue accents.
 
@@ -41,7 +43,7 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ AU Grocery Compare                                    ● Live      [ ↻ ] │
+│ AU Grocery Compare                                    ● Live  [⚙] [↻] │
 │ [ + Add item, e.g. full cream milk 2L                        ]  [ Add ] │
 ├───────────────────────────┬──────────────┬──────────────┬───────────────┤
 │ SPLIT BASKET    $24.49    │ ● Woolies    │ ● Coles      │ ● ALDI        │
@@ -85,19 +87,42 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.2.0` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.3.0` as a JavaScript module resource.)*
 
 ---
 
-## Configuration & Options Flow
+## Card Store Options (⚙)
 
-Open **Settings → Devices & Services → AU Grocery Compare → Configure → General & Providers** to change these settings.
+Tap the **⚙ Store Options** button in the card header to open a pop-up sheet for the everyday settings. The main card stays uncluttered. Saving applies at once: totals recalculate and every open dashboard updates, with no reload.
+
+| Setting | Default | Range / Values | Description |
+|---------|---------|----------------|-------------|
+| **Enabled supermarkets** | Woolworths, Coles, ALDI | At least one | Chains included in lookups and basket optimization |
+| **Postcode** | `2000` | 4 digits | Used for store pricing and cache partitioning |
+| **Compare by** | Unit price | Unit price / Pack price | Compare by canonical unit price (when units match) or pack price |
+| **Discounts & monthly vouchers** | 0% | Per store, see below | Collapsible section for each supermarket |
+
+Only Home Assistant administrators see the button and can save. Changing the postcode or enabling a store re-checks the items on your list; other changes recalculate from prices already held.
+
+**Upgrading from v0.2.0:** nothing to do. Stores, postcode, ranking, discounts and vouchers are read from the same saved options and appear in the sheet. A new list still asks for its postcode and stores during setup.
+
+## Lookup As You Type
+
+Type at least three characters in the quick-add box and, after a short pause, matching products appear underneath with store, pack size, price after your always-on discount, unit price and specials.
+
+- **Tap a suggestion** to add it. That product is shown for its store straight away, and the usual comparison then runs across all your enabled stores. The choice applies to that list item only; use **Pin for future lists** to make it permanent.
+- **Press Enter or Add** to add your own text. **Escape** or tapping elsewhere closes the list.
+- **Typeahead uses native direct stores only (ALDI and Coles), so it never consumes Apify credits** or calls your Custom REST endpoint. Woolworths is not searched while you type. If neither ALDI nor Coles is enabled, there are no suggestions.
+- Results are cached for the price cache TTL and requests are throttled per retailer. A store that blocks or rate-limits is left alone for a minute while the other still answers.
+
+Tapping a suggestion then runs the normal lookup for the new item, which uses your external provider for the stores it is routed to, exactly as adding typed text does.
+
+## Providers & Caching (Integration Options)
+
+API tokens and provider settings stay in Home Assistant and are never sent to the card. Open **Settings → Devices & Services → AU Grocery Compare → Configure**.
 
 | Option | Default | Range / Values | Description |
 |--------|---------|----------------|-------------|
-| **Australian postcode** | `2000` | 4 digits | Postcode used for store pricing & cache partitioning |
-| **Enabled supermarkets** | Woolworths, Coles, ALDI | Multi-select | Chains included in lookups and basket optimization |
-| **Default price ranking metric** | `unit_price` | `unit_price` / `pack_price` | Compare by canonical unit price (when units match) or pack price |
 | **Price cache TTL (hours)** | `12` | `1–72` | Duration before cached search results are re-fetched |
 | **Candidates kept per store** | `5` | `3–10` | Top candidates retained for one-tap Swap & Pin |
 | **Direct lookup throttle (s)** | `1.5` | `0.5–10.0` | Minimum polite delay between requests per retailer |
@@ -110,7 +135,7 @@ Open **Settings → Devices & Services → AU Grocery Compare → Configure → 
 
 ### Store Discounts & Monthly Big-List Optimizer
 
-In v0.2.0, open **Configure → Store Discounts & Monthly Vouchers** to set discounts separately for Woolworths, Coles, and ALDI. Both percentages start at **0% (disabled)**. Existing lists, providers, and pins carry forward when you upgrade.
+Set discounts separately for Woolworths, Coles, and ALDI in the card's **⚙ Store Options** sheet. Both percentages start at **0% (disabled)**.
 
 | Setting per store | Default | How it works |
 |-------------------|---------|--------------|
@@ -132,7 +157,7 @@ For example, a store's 5% always-on discount takes a $200 matched basket to $190
 Because Woolworths blocks non-browser HTTP requests with Akamai (`HTTP 403`), AU Grocery Compare includes a native **Apify API v2** provider in Options Flow.
 
 1. Create a free [Apify](https://apify.com/) account and copy your Personal API Token from **Apify Console → Settings → Integrations**.
-2. In Home Assistant, open **Settings → Devices & Services → AU Grocery Compare → Configure → General & Providers**.
+2. In Home Assistant, open **Settings → Devices & Services → AU Grocery Compare → Configure**.
 3. Set **External price provider** to **Apify (native API v2 token)**.
 4. Keep **External provider store routing** on **Woolworths only** (keeps ALDI and Coles direct & free!) or choose **Blocked fallback** if you also want automatic fallback whenever Coles hits an Imperva challenge.
 5. Keep the default **Apify Actor ID** (`serenido~au-supermarket-prices`) or enter any compatible AU supermarket actor ID (`owner~actor-name`), paste your **API token**, and click **Submit**.

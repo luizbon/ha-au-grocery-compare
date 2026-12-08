@@ -260,8 +260,8 @@ card._activeTab = "shop";
 card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
-// 5. Apify provider health badge & v0.2.0 version check
-assert.equal(mod.CARD_VERSION, "0.2.0", "CARD_VERSION must be bumped to 0.2.0");
+// 5. Apify provider health badge & version check
+assert.equal(mod.CARD_VERSION, "0.3.0", "CARD_VERSION must be bumped to 0.3.0");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
@@ -373,3 +373,219 @@ console.log("FRONTEND_TESTS_OK");
         f"Frontend harness failed:\nSTDOUT: {result.stdout}\nSTDERR: {result.stderr}"
     )
     assert "FRONTEND_TESTS_OK" in result.stdout
+
+
+HARNESS = Path(__file__).parent / "card_harness.mjs"
+
+
+def _run_card_scenario(scenario: str) -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not installed in test environment")
+    script = (
+        f'import {{ assert, basePayload, mountCard, sleep }} from "{HARNESS.resolve().as_uri()}";\n'
+        f'const CARD = "{CARD_PATH.resolve().as_posix()}";\n{scenario}\nprocess.exit(0);\n'
+    )
+    result = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"STDOUT: {result.stdout}\nSTDERR: {result.stderr}"
+
+
+def test_store_options_sheet_edits_and_saves_every_setting() -> None:
+    """The gear opens a sheet whose values are sent through update_store_options."""
+    _run_card_scenario("""
+let reply = () => ({ ...basePayload(), postcode: "3000" });
+const ui = await mountCard(CARD, { send: (msg) => reply(msg) });
+assert.ok(ui.$("#btn-store-options"), "gear button in header");
+assert.ok(!ui.html().includes("options-backdrop"), "main card stays uncluttered");
+
+ui.$("#btn-store-options").fire("click");
+assert.ok(ui.$("#options-backdrop"));
+assert.equal(ui.$("#opt-postcode").value, "2000");
+assert.equal(ui.$$("[data-opt-enabled]").length, 3);
+assert.equal(ui.$$("[data-opt-field]").length, 18);
+assert.ok(!/token|apify|byo_/i.test(ui.card.shadowRoot.innerHTML.split('id="options-backdrop"')[1]
+  .replace(/<p class="opt-note">.*?<\\/p>/s, "")), "no provider or secret inputs");
+
+const edit = (element, value, event = "input") => { element.value = value; element.fire(event); };
+const field = (store, name) => ui.$$("[data-opt-field]").find(
+  (el) => el.dataset.optStore === store && el.dataset.optField === name);
+edit(ui.$("#opt-postcode"), "3000");
+edit(ui.$("#opt-ranking"), "pack_price", "change");
+const woolies = ui.$$("[data-opt-enabled]").find((el) => el.dataset.optEnabled === "woolworths");
+woolies.checked = false;
+woolies.fire("change");
+edit(field("coles", "always_on_discount_pct"), "4.5");
+edit(field("aldi", "reset_day"), "15");
+
+// A background price push must not wipe what is being typed.
+const before = ui.card.shadowRoot.innerHTML;
+ui.push({ ...basePayload(), postcode: "9999" });
+assert.equal(ui.card.shadowRoot.innerHTML, before);
+
+await ui.card._saveStoreOptions();
+const msg = ui.sent.at(-1);
+assert.equal(msg.type, "au_grocery_compare/update_store_options");
+assert.equal(msg.postcode, "3000");
+assert.equal(msg.ranking_mode, "pack_price");
+assert.deepEqual(msg.enabled_stores, ["coles", "aldi"]);
+assert.equal(msg.store_discounts.coles.always_on_discount_pct, 4.5);
+assert.equal(msg.store_discounts.aldi.reset_day, 15);
+assert.equal(msg.store_discounts.woolworths.cap_aud, 50);
+assert.ok(!ui.html().includes("options-backdrop"), "sheet closes after saving");
+assert.equal(ui.card._state.postcode, "3000", "saved state is shown at once");
+""")
+
+
+def test_store_options_sheet_reports_bad_input_and_server_errors() -> None:
+    """Invalid values never close the sheet or silently become zero."""
+    _run_card_scenario("""
+const ui = await mountCard(CARD, { send: () => { throw new Error("value must be at most 50"); } });
+ui.$("#btn-store-options").fire("click");
+const set = (element, value) => { element.value = value; element.fire("input"); };
+
+set(ui.$("#opt-postcode"), "20");
+await ui.card._saveStoreOptions();
+assert.equal(ui.sent.length, 0);
+assert.ok(ui.html().includes("4-digit"));
+
+set(ui.$("#opt-postcode"), "2000");
+set(ui.$$("[data-opt-field]")[0], "");
+await ui.card._saveStoreOptions();
+assert.equal(ui.sent.length, 0, "a blank field is not sent as 0");
+
+set(ui.$$("[data-opt-field]")[0], "60");
+await ui.card._saveStoreOptions();
+assert.equal(ui.sent.length, 1);
+assert.ok(ui.html().includes("at most 50"));
+assert.ok(ui.$("#options-backdrop"));
+assert.equal(ui.$$("[data-opt-field]")[0].value, "60", "the draft is kept");
+
+ui.$("#btn-close-options").fire("click");
+assert.ok(!ui.html().includes("options-backdrop"));
+
+for (const el of (ui.$("#btn-store-options").fire("click"), ui.$$("[data-opt-enabled]"))) {
+  el.checked = false;
+  el.fire("change");
+}
+await ui.card._saveStoreOptions();
+assert.equal(ui.sent.length, 1);
+assert.ok(ui.html().includes("at least one"));
+
+const guest = await mountCard(CARD, { isAdmin: false });
+assert.equal(guest.$("#btn-store-options"), null, "only admins can edit");
+""")
+
+
+def test_typeahead_debounces_and_ignores_stale_responses() -> None:
+    """One lookup per pause, three characters minimum, and late answers are dropped."""
+    _run_card_scenario("""
+const pending = [];
+const ui = await mountCard(CARD, {
+  send: (msg) => new Promise((resolve) => pending.push({ msg, resolve })),
+});
+const row = (name) => ({ suggestions: [{ retailer: "aldi", product_id: name, name,
+  pack_size_text: "2L", price_aud: 4, effective_price_aud: 3.6, unit_price_display: "$1.80 / L",
+  on_special: true, image_url: null }], unavailable: ["coles"] });
+
+ui.type("mi");
+await sleep(600);
+assert.equal(pending.length, 0);
+
+ui.type("mil");
+await sleep(100);
+ui.type("milk");
+await sleep(600);
+assert.equal(pending.length, 1, "debounced");
+assert.deepEqual(pending[0].msg,
+  { type: "au_grocery_compare/search_suggestions", query: "milk", limit: 8 });
+assert.ok(ui.html().includes("Searching"));
+
+ui.type("milko");
+await sleep(600);
+pending[1].resolve(row("Newer product"));
+await sleep(5);
+pending[0].resolve(row("Older product"));
+await sleep(5);
+let html = ui.html();
+assert.ok(html.includes("Newer product"));
+assert.ok(!html.includes("Older product"), "stale response ignored");
+for (const text of ["2L", "$3.60", "$4.00", "$1.80 / L", "SPECIAL", "ALDI", "Coles unavailable"]) {
+  assert.ok(html.includes(text), text);
+}
+
+// A price push keeps the dropdown, the typed text, and the cursor.
+const input = ui.$("#quick-add-input");
+Object.assign(input, { selectionStart: 5, selectionEnd: 5 });
+ui.card.shadowRoot.activeElement = input;
+ui.push(basePayload());
+assert.ok(ui.html().includes("Newer product"));
+assert.equal(ui.$("#quick-add-input").value, "milko");
+assert.ok(ui.$("#quick-add-input").focused);
+assert.equal(ui.$("#quick-add-input").selectionStart, 5);
+
+// Deleting back under three characters closes it and invalidates anything in flight.
+ui.type("bread");
+await sleep(600);
+ui.type("br");
+pending.at(-1).resolve(row("Late bread"));
+await sleep(5);
+assert.ok(!ui.html().includes("Late bread"));
+assert.ok(!ui.html().includes('class="suggest-list"'));
+""")
+
+
+def test_typeahead_selection_dismissal_and_free_text() -> None:
+    """Picking adds the product; Escape and outside taps dismiss; Add still sends free text."""
+    _run_card_scenario("""
+const ui = await mountCard(CARD, { send: (msg) => msg.type.endsWith("search_suggestions")
+  ? { suggestions: [{ retailer: "coles", product_id: "c1", name: "Coles <Milk> 2L",
+      price_aud: 3, effective_price_aud: 3, image_url: "https://example.test/m.jpg" }], unavailable: [] }
+  : {} });
+const open = async (text) => { ui.type(text); await sleep(550); assert.ok(ui.$("[data-suggest-index]")); };
+
+await open("milk");
+assert.ok(ui.html().includes("Coles &lt;Milk&gt; 2L"), "names are escaped");
+const row = ui.$("[data-suggest-index]");
+assert.ok(row.fire("pointerdown").prevented, "tap keeps the input focused");
+row.fire("click");
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), { type: "au_grocery_compare/add_item", name: "Coles <Milk> 2L",
+  quantity: 1, suggestion: { retailer: "coles", product_id: "c1" } });
+assert.equal(ui.$("#quick-add-input").value, "");
+assert.equal(ui.$("[data-suggest-index]"), null);
+
+await open("milk");
+ui.$("#quick-add-input").fire("keydown", { key: "Escape" });
+assert.equal(ui.$("[data-suggest-index]"), null);
+assert.equal(ui.$("#quick-add-input").value, "milk", "Escape keeps the text");
+
+await open("milky");
+const outside = ui.documentListeners.get("pointerdown");
+outside({ composedPath: () => [ui.$("#quick-add-wrap")] });
+assert.ok(ui.$("[data-suggest-index]"), "tapping inside keeps it open");
+outside({ composedPath: () => [] });
+assert.equal(ui.$("[data-suggest-index]"), null);
+
+await open("oat milk");
+ui.$("#quick-add-form").fire("submit");
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1),
+  { type: "au_grocery_compare/add_item", name: "oat milk", quantity: 1 });
+assert.equal(ui.$("[data-suggest-index]"), null);
+
+// Pressing Add before the pause elapses cancels the lookup.
+const count = ui.sent.length;
+ui.type("rice");
+ui.$("#quick-add-form").fire("submit");
+await sleep(550);
+assert.equal(ui.sent.length, count + 1);
+
+ui.card.disconnectedCallback();
+assert.ok(!ui.documentListeners.has("pointerdown"));
+""")

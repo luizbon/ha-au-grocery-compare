@@ -38,6 +38,7 @@ class ColesProvider:
 
     retailer = RetailerId.COLES
     pricing_scope = "national"
+    supports_native_search = True
 
     def __init__(
         self,

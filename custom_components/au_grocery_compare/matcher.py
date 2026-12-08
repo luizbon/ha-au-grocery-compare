@@ -170,6 +170,30 @@ def _tie_break_price(candidate: ProductCandidate, ranking_mode: str) -> float:
     return candidate.price_aud
 
 
+def rank_suggestions(
+    query: str,
+    candidates: list[ProductCandidate],
+    ranking_mode: str,
+    limit: int,
+) -> list[ProductCandidate]:
+    """Rank typeahead products by how many typed words they start with, then by price."""
+    words = normalize_query(query).split()
+    unique = {(c.retailer, c.product_id): c for c in candidates}
+
+    def sort_key(c: ProductCandidate) -> tuple[int, bool, float, float, str]:
+        tokens = normalize_query(f"{c.brand} {c.name} {c.pack_size_text}").split()
+        matched = sum(any(t.startswith(word) for t in tokens) for word in words)
+        unit = c.effective_unit_price_aud
+        compared = (
+            unit
+            if ranking_mode != RANKING_PACK_PRICE and unit is not None
+            else c.effective_price_aud
+        )
+        return (-matched, not c.in_stock, compared, c.effective_price_aud, c.name)
+
+    return sorted(unique.values(), key=sort_key)[:limit]
+
+
 def rank_candidates(
     query: str,
     candidates: list[ProductCandidate],

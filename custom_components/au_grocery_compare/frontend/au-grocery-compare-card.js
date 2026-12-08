@@ -3,7 +3,21 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.2.0";
+const CARD_VERSION = "0.3.0";
+
+const SUGGEST_MIN_CHARS = 3;
+const SUGGEST_DEBOUNCE_MS = 450;
+const SUGGEST_LIMIT = 8;
+
+// [key, label, min, max, step] — limits mirror the server's validation.
+const DISCOUNT_FIELDS = [
+  ["always_on_discount_pct", "Always-on discount %", 0, 50, 0.5],
+  ["monthly_discount_pct", "Monthly voucher %", 0, 50, 0.5],
+  ["cap_aud", "Voucher cap $ (0 = none)", 0, null, 0.01],
+  ["min_basket_aud", "Big-list minimum basket $", 0, null, 0.01],
+  ["min_savings_aud", "Minimum savings $", 0, null, 0.01],
+  ["reset_day", "Reset day (1–28)", 1, 28, 1],
+];
 
 const STORE_META = {
   woolworths: {
@@ -184,6 +198,15 @@ class AuGroceryCompareCard extends HTMLElement {
     this._refreshing = false;
     this._errorMessage = "";
     this._draftName = "";
+    this._options = null; // draft of the Store Options sheet while it is open
+    this._suggest = null; // { loading, items, unavailable } while the dropdown is open
+    this._suggestTimer = null;
+    this._suggestSeq = 0;
+    this._onOutsidePointer = (event) => {
+      if (!this._suggest) return;
+      const wrap = this.shadowRoot.querySelector("#quick-add-wrap");
+      if (!event.composedPath().includes(wrap)) this._dismissSuggestions();
+    };
   }
 
   static getStubConfig() {
@@ -211,12 +234,15 @@ class AuGroceryCompareCard extends HTMLElement {
   }
 
   connectedCallback() {
+    document.addEventListener("pointerdown", this._onOutsidePointer);
     if (this._hass?.connection && !this._subscribed) {
       this._subscribe();
     }
   }
 
   disconnectedCallback() {
+    document.removeEventListener("pointerdown", this._onOutsidePointer);
+    this._dismissSuggestions();
     if (typeof this._unsub === "function") {
       this._unsub();
     }
@@ -235,7 +261,8 @@ class AuGroceryCompareCard extends HTMLElement {
       this._unsub = await this._hass.connection.subscribeMessage((payload) => {
         this._state = payload;
         this._errorMessage = "";
-        this._render();
+        // Re-rendering would reset the open sheet's focus and scroll; it renders on close.
+        if (!this._options) this._render();
       }, msg);
     } catch (err) {
       this._subscribed = false;
@@ -244,15 +271,19 @@ class AuGroceryCompareCard extends HTMLElement {
     }
   }
 
-  async _callWs(type, extra = {}) {
-    if (!this._hass?.connection) return null;
+  _sendWs(type, extra = {}) {
     const msg = { type, ...extra };
     if (this._config.entry_id) {
       msg.entry_id = this._config.entry_id;
     }
+    return this._hass.connection.sendMessagePromise(msg);
+  }
+
+  async _callWs(type, extra = {}) {
+    if (!this._hass?.connection) return null;
     try {
       this._errorMessage = "";
-      return await this._hass.connection.sendMessagePromise(msg);
+      return await this._sendWs(type, extra);
     } catch (err) {
       this._errorMessage = err?.message || "Action failed.";
       this._render();
@@ -264,9 +295,311 @@ class AuGroceryCompareCard extends HTMLElement {
     const input = this.shadowRoot.querySelector("#quick-add-input");
     const name = (input ? input.value : this._draftName).trim();
     if (!name) return;
+    await this._addItem({ name });
+  }
+
+  async _addItem({ name, suggestion }) {
+    const input = this.shadowRoot.querySelector("#quick-add-input");
     this._draftName = "";
     if (input) input.value = "";
-    await this._callWs("au_grocery_compare/add_item", { name, quantity: 1 });
+    this._dismissSuggestions();
+    await this._callWs("au_grocery_compare/add_item", {
+      name,
+      quantity: 1,
+      ...(suggestion ? { suggestion } : {}),
+    });
+  }
+
+  _onQuickAddInput(value) {
+    this._draftName = value;
+    clearTimeout(this._suggestTimer);
+    this._suggestSeq += 1; // anything still in flight is now stale
+    const query = value.trim();
+    if (query.length < SUGGEST_MIN_CHARS) {
+      this._dismissSuggestions();
+      return;
+    }
+    this._suggestTimer = setTimeout(() => this._fetchSuggestions(query), SUGGEST_DEBOUNCE_MS);
+  }
+
+  async _fetchSuggestions(query) {
+    if (!this._hass?.connection) return;
+    const seq = this._suggestSeq;
+    this._suggest = { loading: true, items: this._suggest?.items || [], unavailable: [] };
+    this._paintSuggestions();
+    let result = null;
+    try {
+      result = await this._sendWs("au_grocery_compare/search_suggestions", {
+        query,
+        limit: SUGGEST_LIMIT,
+      });
+    } catch (err) {
+      // Typeahead is optional; the typed text can still be added.
+    }
+    if (seq !== this._suggestSeq) return;
+    this._suggest = {
+      loading: false,
+      items: result?.suggestions || [],
+      unavailable: result?.unavailable || [],
+      failed: !result,
+    };
+    this._paintSuggestions();
+  }
+
+  _dismissSuggestions() {
+    clearTimeout(this._suggestTimer);
+    this._suggestSeq += 1;
+    if (!this._suggest) return;
+    this._suggest = null;
+    this._paintSuggestions();
+  }
+
+  _pickSuggestion(index) {
+    const picked = this._suggest?.items[index];
+    if (!picked) return;
+    this._addItem({
+      name: picked.name,
+      suggestion: { retailer: picked.retailer, product_id: picked.product_id },
+    });
+  }
+
+  _renderSuggestions() {
+    const suggest = this._suggest;
+    if (!suggest) return "";
+    const rows = suggest.items.map((item, index) => {
+      const meta = STORE_META[item.retailer] || { short: item.retailer, accent: "#666" };
+      const price = item.effective_price_aud ?? item.price_aud;
+      const shelf = Number(item.price_aud) - Number(price) > 0.004
+        ? ` <span class="was-price" title="Shelf price">${formatAud(item.price_aud)}</span>` : "";
+      const thumb = item.image_url
+        ? `<img class="suggest-img" src="${escapeHtml(item.image_url)}" alt="" loading="lazy" />`
+        : `<span class="suggest-img"></span>`;
+      const detail = [meta.short, item.pack_size_text, item.unit_price_display]
+        .filter(Boolean).map(escapeHtml).join(" · ");
+      return `
+        <button type="button" class="suggest-row" data-suggest-index="${index}">
+          <span class="suggest-thumb">${thumb}<span class="store-dot" style="background:${meta.accent}"></span></span>
+          <span class="suggest-info">
+            <span class="suggest-name">${escapeHtml(item.name)}</span>
+            <span class="suggest-detail">${detail}</span>
+          </span>
+          <span class="suggest-price">
+            <span>${formatAud(price)}${shelf}</span>
+            ${item.on_special ? `<span class="special-badge">SPECIAL</span>` : ""}
+          </span>
+        </button>`;
+    }).join("");
+
+    let status = "";
+    if (suggest.loading) {
+      status = "Searching…";
+    } else if (suggest.failed) {
+      status = "Suggestions unavailable. Press Add to use your text.";
+    } else {
+      const down = suggest.unavailable.map((id) => STORE_META[id]?.label || id).join(" and ");
+      status = [
+        suggest.items.length ? "" : "No suggestions. Press Add to use your text.",
+        down ? `${down} unavailable right now.` : "",
+      ].filter(Boolean).join(" ");
+    }
+    return `<div class="suggest-list">${rows}${
+      status ? `<div class="suggest-status" role="status">${escapeHtml(status)}</div>` : ""
+    }</div>`;
+  }
+
+  _paintSuggestions() {
+    const box = this.shadowRoot.querySelector("#suggest-box");
+    if (!box) return;
+    box.innerHTML = this._renderSuggestions();
+    this._bindSuggestions(box);
+  }
+
+  _bindSuggestions(box) {
+    for (const row of box.querySelectorAll("[data-suggest-index]")) {
+      // Keep focus (and the mobile keyboard) on the input while tapping a row.
+      row.addEventListener("pointerdown", (e) => e.preventDefault());
+      row.addEventListener("click", () => this._pickSuggestion(Number(row.dataset.suggestIndex)));
+    }
+  }
+
+  _canEditStoreOptions() {
+    return Boolean(this._state) && this._hass?.user?.is_admin !== false;
+  }
+
+  _openStoreOptions() {
+    const state = this._state;
+    const discounts = {};
+    for (const store of ALL_STORE_IDS) {
+      discounts[store] = {};
+      for (const [key] of DISCOUNT_FIELDS) {
+        discounts[store][key] = String(state.store_discounts?.[store]?.[key] ?? "");
+      }
+    }
+    this._dismissSuggestions();
+    this._options = {
+      stores: new Set(state.enabled_stores || ALL_STORE_IDS),
+      postcode: String(state.postcode || ""),
+      ranking: state.ranking_mode || "unit_price",
+      discounts,
+      expanded: new Set(),
+      saving: false,
+      error: "",
+    };
+    this._render();
+  }
+
+  _closeStoreOptions() {
+    this._options = null;
+    this._render();
+  }
+
+  _storeOptionsError(draft) {
+    if (!draft.stores.size) return "Select at least one supermarket.";
+    if (!/^[0-9]{4}$/.test(draft.postcode.trim())) return "Enter a 4-digit Australian postcode.";
+    const blank = Object.values(draft.discounts)
+      .some((values) => Object.values(values).some((value) => value.trim() === ""));
+    return blank ? "Fill in every discount field (use 0 to turn a discount off)." : "";
+  }
+
+  async _saveStoreOptions() {
+    const draft = this._options;
+    if (!draft || draft.saving) return;
+    draft.error = this._storeOptionsError(draft);
+    if (draft.error) {
+      this._render();
+      return;
+    }
+    draft.saving = true;
+    this._render();
+    const store_discounts = {};
+    for (const [store, values] of Object.entries(draft.discounts)) {
+      store_discounts[store] = Object.fromEntries(
+        Object.entries(values).map(([key, value]) => [key, Number(value)])
+      );
+    }
+    try {
+      const saved = await this._sendWs("au_grocery_compare/update_store_options", {
+        enabled_stores: ALL_STORE_IDS.filter((id) => draft.stores.has(id)),
+        postcode: draft.postcode.trim(),
+        ranking_mode: draft.ranking,
+        store_discounts,
+      });
+      if (saved?.items) this._state = saved;
+      if (this._storeFilter !== "all" && !draft.stores.has(this._storeFilter)) {
+        this._storeFilter = "all";
+      }
+      this._options = null;
+    } catch (err) {
+      draft.saving = false;
+      draft.error = err?.message || "Unable to save store options.";
+    }
+    this._render();
+  }
+
+  _renderStoreOptions() {
+    const draft = this._options;
+    if (!draft) return "";
+    const stores = ALL_STORE_IDS.map((id) => {
+      const meta = STORE_META[id];
+      return `
+        <label class="opt-store" style="--pill-accent:${meta.accent}">
+          <input type="checkbox" data-opt-enabled="${id}" ${draft.stores.has(id) ? "checked" : ""} />
+          <span class="store-dot" style="background:${meta.accent}"></span>
+          <span>${meta.label}</span>
+        </label>`;
+    }).join("");
+
+    const discounts = ALL_STORE_IDS.map((id) => {
+      const values = draft.discounts[id];
+      const summary = `${Number(values.always_on_discount_pct || 0)}% always-on · ${
+        Number(values.monthly_discount_pct || 0)}% voucher`;
+      const fields = DISCOUNT_FIELDS.map(([key, label, min, max, step]) => `
+        <label class="opt-field">
+          <span>${label}</span>
+          <input type="number" inputmode="decimal" min="${min}" ${max === null ? "" : `max="${max}"`} step="${step}"
+            data-opt-store="${id}" data-opt-field="${key}" value="${escapeHtml(values[key])}" />
+        </label>`).join("");
+      return `
+        <details class="opt-discount" data-opt-details="${id}" ${draft.expanded.has(id) ? "open" : ""}>
+          <summary>
+            <span class="store-dot" style="background:${STORE_META[id].accent}"></span>
+            <strong>${STORE_META[id].label}</strong>
+            <span class="opt-summary">${summary}</span>
+          </summary>
+          <div class="opt-grid">${fields}</div>
+        </details>`;
+    }).join("");
+
+    const ranking = [["unit_price", "Unit price"], ["pack_price", "Pack price"]]
+      .map(([value, label]) =>
+        `<option value="${value}" ${draft.ranking === value ? "selected" : ""}>${label}</option>`)
+      .join("");
+
+    return `
+      <div class="sheet-backdrop" id="options-backdrop">
+        <div class="sheet-dialog" role="dialog" aria-modal="true" aria-label="Store options">
+          <div class="sheet-header">
+            <div class="sheet-title">Store Options</div>
+            <button type="button" id="btn-close-options" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          <div class="sheet-body">
+            <div class="opt-label">Supermarkets</div>
+            <div class="opt-stores">${stores}</div>
+            <div class="opt-grid">
+              <label class="opt-field">
+                <span>Postcode</span>
+                <input id="opt-postcode" type="text" inputmode="numeric" maxlength="4" value="${escapeHtml(draft.postcode)}" />
+              </label>
+              <label class="opt-field">
+                <span>Compare by</span>
+                <select id="opt-ranking" value="${escapeHtml(draft.ranking)}">${ranking}</select>
+              </label>
+            </div>
+            <div class="opt-label">Discounts &amp; monthly vouchers</div>
+            ${discounts}
+            <p class="opt-note">Price providers and API tokens stay in Settings → Devices &amp; services.</p>
+          </div>
+          ${draft.error ? `<div class="error-banner" role="alert">${escapeHtml(draft.error)}</div>` : ""}
+          <button type="button" id="btn-save-options" class="add-btn opt-save" ${draft.saving ? "disabled" : ""}>${
+            draft.saving ? "Saving…" : "Save"}</button>
+        </div>
+      </div>`;
+  }
+
+  _bindStoreOptions(root) {
+    root.querySelector("#btn-store-options")
+      ?.addEventListener("click", () => this._openStoreOptions());
+    const draft = this._options;
+    if (!draft) return;
+    root.querySelector("#btn-close-options")
+      ?.addEventListener("click", () => this._closeStoreOptions());
+    const backdrop = root.querySelector("#options-backdrop");
+    backdrop?.addEventListener("click", (e) => {
+      if (e.target === backdrop) this._closeStoreOptions();
+    });
+    root.querySelector("#btn-save-options")
+      ?.addEventListener("click", () => this._saveStoreOptions());
+    const postcode = root.querySelector("#opt-postcode");
+    postcode?.addEventListener("input", () => { draft.postcode = postcode.value; });
+    const ranking = root.querySelector("#opt-ranking");
+    ranking?.addEventListener("change", () => { draft.ranking = ranking.value; });
+    for (const box of root.querySelectorAll("[data-opt-enabled]")) {
+      box.addEventListener("change", () => {
+        if (box.checked) draft.stores.add(box.dataset.optEnabled);
+        else draft.stores.delete(box.dataset.optEnabled);
+      });
+    }
+    for (const input of root.querySelectorAll("[data-opt-field]")) {
+      input.addEventListener("input", () => {
+        draft.discounts[input.dataset.optStore][input.dataset.optField] = input.value;
+      });
+    }
+    for (const details of root.querySelectorAll("[data-opt-details]")) {
+      details.addEventListener("toggle", () => {
+        if (details.open) draft.expanded.add(details.dataset.optDetails);
+        else draft.expanded.delete(details.dataset.optDetails);
+      });
+    }
   }
 
   async _handleRefresh() {
@@ -340,10 +673,15 @@ class AuGroceryCompareCard extends HTMLElement {
 
     const input = root.querySelector("#quick-add-input");
     if (input) {
-      input.addEventListener("input", (e) => {
-        this._draftName = e.target.value;
+      input.addEventListener("input", (e) => this._onQuickAddInput(e.target.value));
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") this._dismissSuggestions();
       });
     }
+
+    const suggestBox = root.querySelector("#suggest-box");
+    if (suggestBox) this._bindSuggestions(suggestBox);
+    this._bindStoreOptions(root);
 
     const refreshBtn = root.querySelector("#btn-refresh");
     if (refreshBtn) {
@@ -1117,6 +1455,11 @@ class AuGroceryCompareCard extends HTMLElement {
       }
     }
 
+    // A price push can re-render mid-typing: keep the cursor in the quick-add box.
+    const focused = this.shadowRoot.activeElement;
+    const typingAt = focused?.id === "quick-add-input"
+      ? [focused.selectionStart, focused.selectionEnd] : null;
+
     this.shadowRoot.innerHTML = `
       <style>
         :host {
@@ -1130,7 +1473,7 @@ class AuGroceryCompareCard extends HTMLElement {
           border: 1px solid var(--ha-card-border-color, var(--divider-color, rgba(128,128,128,0.2)));
           padding: 16px;
           position: relative;
-          overflow: hidden;
+          overflow: visible;
           box-sizing: border-box;
         }
         .header {
@@ -1196,10 +1539,13 @@ class AuGroceryCompareCard extends HTMLElement {
           font-size: 1rem;
         }
         .refresh-btn.spinning { opacity: 0.6; }
+        @media (max-width: 440px) {
+          .card-title { font-size: 1rem; }
+          .header-controls { gap: 6px; }
+        }
         .quick-add {
           display: flex;
           gap: 8px;
-          margin-bottom: 12px;
         }
         .quick-add input {
           flex: 1;
@@ -1226,6 +1572,136 @@ class AuGroceryCompareCard extends HTMLElement {
           cursor: pointer;
           white-space: nowrap;
         }
+        .quick-add-wrap { position: relative; margin-bottom: 12px; }
+        .suggest-list {
+          position: absolute;
+          top: calc(100% + 4px);
+          left: 0;
+          right: 0;
+          z-index: 20;
+          max-height: min(360px, 55vh);
+          overflow-y: auto;
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color);
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          border-radius: 12px;
+          box-shadow: 0 12px 28px rgba(0, 0, 0, 0.25);
+        }
+        .suggest-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          width: 100%;
+          min-height: 52px;
+          padding: 7px 10px;
+          border: none;
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.16));
+          background: transparent;
+          color: inherit;
+          font-family: inherit;
+          text-align: left;
+          cursor: pointer;
+        }
+        .suggest-row:hover, .suggest-row:focus-visible {
+          background: var(--secondary-background-color, rgba(128,128,128,0.1));
+        }
+        .suggest-thumb { position: relative; flex-shrink: 0; }
+        .suggest-thumb .store-dot { position: absolute; right: -2px; bottom: -2px; }
+        .suggest-img {
+          display: block;
+          width: 36px;
+          height: 36px;
+          border-radius: 8px;
+          object-fit: contain;
+          background: var(--secondary-background-color, rgba(128,128,128,0.1));
+        }
+        .suggest-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+        .suggest-name {
+          font-size: 0.86rem;
+          font-weight: 600;
+          overflow: hidden;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+        }
+        .suggest-detail, .suggest-status {
+          font-size: 0.75rem;
+          color: var(--secondary-text-color);
+        }
+        .suggest-status { padding: 9px 12px; }
+        .suggest-price {
+          display: flex;
+          flex-direction: column;
+          align-items: flex-end;
+          gap: 2px;
+          flex-shrink: 0;
+          font-weight: 800;
+          font-size: 0.9rem;
+        }
+        .opt-label {
+          font-size: 0.74rem;
+          font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+          color: var(--secondary-text-color);
+        }
+        .opt-stores { display: flex; flex-wrap: wrap; gap: 8px; }
+        .opt-store {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          min-height: 44px;
+          padding: 0 12px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          border-radius: 999px;
+          font-size: 0.86rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .opt-store input { accent-color: var(--pill-accent); width: 18px; height: 18px; }
+        .opt-grid {
+          display: grid;
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+          flex-shrink: 0;
+        }
+        .opt-field {
+          display: flex;
+          flex-direction: column;
+          justify-content: flex-end;
+          gap: 4px;
+          font-size: 0.76rem;
+          color: var(--secondary-text-color);
+        }
+        .opt-field input, .opt-field select {
+          box-sizing: border-box;
+          width: 100%;
+          min-height: 44px;
+          padding: 8px 10px;
+          border-radius: 10px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color);
+          font-size: 16px;
+        }
+        .opt-discount {
+          flex-shrink: 0;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.22));
+          border-radius: 12px;
+          padding: 0 12px;
+        }
+        .opt-discount summary {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-height: 46px;
+          cursor: pointer;
+          font-size: 0.88rem;
+        }
+        .opt-summary { margin-left: auto; font-size: 0.74rem; color: var(--secondary-text-color); }
+        .opt-discount .opt-grid { padding-bottom: 12px; }
+        .opt-note { margin: 0; font-size: 0.75rem; color: var(--secondary-text-color); }
+        .opt-save { min-height: 46px; flex-shrink: 0; }
         .error-banner {
           background: rgba(224, 26, 34, 0.14);
           color: #e01a22;
@@ -1999,12 +2475,16 @@ class AuGroceryCompareCard extends HTMLElement {
               <span class="status-dot"></span>
               <span>${healthMeta.label}</span>
             </button>
+            ${this._canEditStoreOptions()
+              ? `<button type="button" id="btn-store-options" class="refresh-btn" title="Store options" aria-label="Store options">⚙</button>`
+              : ""}
             <button type="button" id="btn-refresh" class="refresh-btn ${this._refreshing ? "spinning" : ""}" title="Refresh prices">
               ↻
             </button>
           </div>
         </div>
 
+        <div id="quick-add-wrap" class="quick-add-wrap">
         <form id="quick-add-form" class="quick-add">
           <input
             id="quick-add-input"
@@ -2015,6 +2495,8 @@ class AuGroceryCompareCard extends HTMLElement {
           />
           <button type="submit" class="add-btn">Add</button>
         </form>
+          <div id="suggest-box">${this._renderSuggestions()}</div>
+        </div>
 
         ${this._errorMessage ? `<div class="error-banner">${escapeHtml(this._errorMessage)}</div>` : ""}
         ${state ? this._renderProviderPopover(state) : ""}
@@ -2029,10 +2511,16 @@ class AuGroceryCompareCard extends HTMLElement {
 
         ${bodyHtml}
         ${state ? this._renderSwapSheet(state) : ""}
+        ${this._renderStoreOptions()}
       </ha-card>
     `;
 
     this._bindEvents();
+    if (typingAt) {
+      const input = this.shadowRoot.querySelector("#quick-add-input");
+      input?.focus();
+      input?.setSelectionRange(...typingAt);
+    }
   }
 }
 

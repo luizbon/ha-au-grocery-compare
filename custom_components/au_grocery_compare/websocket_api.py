@@ -11,19 +11,25 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     DOMAIN,
+    SUGGESTION_DEFAULT_LIMIT,
+    SUGGESTION_MAX_LIMIT,
+    SUGGESTION_MIN_QUERY_LENGTH,
     WS_ADD_ITEM,
     WS_CLEAR_BOUGHT,
     WS_MARK_MONTHLY_DISCOUNT_USED,
     WS_REFRESH,
     WS_REMOVE_ITEM,
+    WS_SEARCH_SUGGESTIONS,
     WS_SELECT_CANDIDATE,
     WS_SET_MONTHLY_DISCOUNT_TRIP,
     WS_SUBSCRIBE,
     WS_TOGGLE_BOUGHT,
     WS_UNPIN_MATCH,
     WS_UPDATE_ITEM,
+    WS_UPDATE_STORE_OPTIONS,
 )
 from .coordinator import GroceryCompareCoordinator
+from .store_options import STORE_OPTIONS_FIELDS
 
 _RETAILER_VALUES = vol.In(["woolworths", "coles", "aldi"])
 
@@ -37,6 +43,16 @@ def _resolve_coordinator(
     if entry_id:
         return entries.get(entry_id)
     return next(iter(entries.values()))
+
+
+def _coordinator_or_error(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> GroceryCompareCoordinator | None:
+    """Return the targeted coordinator, answering the client when there is none."""
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+    return coordinator
 
 
 def async_register_websocket_commands(hass: HomeAssistant) -> None:
@@ -56,6 +72,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_refresh)
     websocket_api.async_register_command(hass, ws_set_monthly_discount_trip)
     websocket_api.async_register_command(hass, ws_mark_monthly_discount_used)
+    websocket_api.async_register_command(hass, ws_update_store_options)
+    websocket_api.async_register_command(hass, ws_search_suggestions)
 
 
 @websocket_api.websocket_command(
@@ -91,6 +109,10 @@ def ws_subscribe(
         vol.Required("type"): WS_ADD_ITEM,
         vol.Required("name"): str,
         vol.Optional("quantity", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+        vol.Optional("suggestion"): {
+            vol.Required("retailer"): _RETAILER_VALUES,
+            vol.Required("product_id"): str,
+        },
         vol.Optional("entry_id"): str,
     }
 )
@@ -106,7 +128,12 @@ async def ws_add_item(
         connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
         return
     try:
-        item = await coordinator.async_add_item(msg["name"], quantity=msg["quantity"])
+        picked = msg.get("suggestion")
+        item = await coordinator.async_add_item(
+            msg["name"],
+            quantity=msg["quantity"],
+            suggestion=(picked["retailer"], picked["product_id"]) if picked else None,
+        )
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_input", str(err))
         return
@@ -358,3 +385,47 @@ async def ws_mark_monthly_discount_used(
 ) -> None:
     """Record or undo voucher use for the current reset period."""
     await _async_update_monthly_voucher(hass, connection, msg, used=msg["used"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_UPDATE_STORE_OPTIONS,
+        vol.Optional("entry_id"): str,
+        **STORE_OPTIONS_FIELDS,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_update_store_options(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save the store options edited from the card."""
+    if (coordinator := _coordinator_or_error(hass, connection, msg)) is None:
+        return
+    changes = {key: msg[key] for key in map(str, STORE_OPTIONS_FIELDS) if key in msg}
+    await coordinator.async_update_store_options(changes)
+    connection.send_result(msg["id"], coordinator.get_frontend_payload())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SEARCH_SUGGESTIONS,
+        vol.Required("query"): vol.All(
+            str, vol.Strip, vol.Length(min=SUGGESTION_MIN_QUERY_LENGTH, max=100)
+        ),
+        vol.Optional("limit", default=SUGGESTION_DEFAULT_LIMIT): vol.All(
+            vol.Coerce(int), vol.Range(min=1, max=SUGGESTION_MAX_LIMIT)
+        ),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_search_suggestions(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Suggest products for a partial query from native direct stores."""
+    if (coordinator := _coordinator_or_error(hass, connection, msg)) is None:
+        return
+    connection.send_result(
+        msg["id"], await coordinator.suggestions.async_search(msg["query"], msg["limit"])
+    )

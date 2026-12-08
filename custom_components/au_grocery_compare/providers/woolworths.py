@@ -26,6 +26,7 @@ class WoolworthsProvider:
 
     retailer = RetailerId.WOOLWORTHS
     pricing_scope = "postcode"
+    supports_native_search = False  # Akamai blocks non-browser clients
 
     def __init__(
         self,
