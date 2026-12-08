@@ -72,3 +72,31 @@ pin_product:
       description: Optional config entry ID when running multiple grocery lists.
       selector:
         text: {}
+
+mark_monthly_discount_used:
+  name: Mark monthly voucher used
+  description: Record or undo use of a retailer's monthly voucher in the current reset period.
+  fields:
+    retailer:
+      name: Retailer
+      required: true
+      selector:
+        select:
+          options:
+            - label: Woolworths
+              value: woolworths
+            - label: Coles
+              value: coles
+            - label: ALDI
+              value: aldi
+    used:
+      name: Used
+      description: Switch off to undo marking the voucher used.
+      default: true
+      selector:
+        boolean: {}
+    entry_id:
+      name: Config entry ID
+      description: Optional list to update. Leave blank to update all lists with the retailer's voucher configured.
+      selector:
+        text: {}

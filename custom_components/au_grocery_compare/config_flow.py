@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from dataclasses import asdict
+from math import isfinite
 from typing import Any
 from urllib.parse import urlparse
 
@@ -14,6 +16,7 @@ from homeassistant.config_entries import (
     OptionsFlowWithReload,
 )
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
@@ -30,6 +33,7 @@ from .const import (
     CONF_MAX_CANDIDATES,
     CONF_POSTCODE,
     CONF_RANKING_MODE,
+    CONF_STORE_DISCOUNTS,
     CONF_THROTTLE_SECONDS,
     DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
@@ -50,9 +54,19 @@ from .const import (
     ROUTING_BLOCKED_FALLBACK,
     ROUTING_WOOLWORTHS_ONLY,
 )
+from .models import ALL_RETAILERS, StoreDiscount
 from .providers import normalize_apify_actor_id
 
 _POSTCODE_RE = re.compile(r"^\d{4}$")
+
+_DISCOUNT_FIELDS = {
+    "always_on_discount_pct": (0, 50, 0.5, "%"),
+    "monthly_discount_pct": (0, 50, 0.5, "%"),
+    "cap_aud": (0, None, 0.01, "AUD"),
+    "min_basket_aud": (0, None, 0.01, "AUD"),
+    "min_savings_aud": (0, None, 0.01, "AUD"),
+    "reset_day": (1, 28, 1, None),
+}
 
 _STORE_OPTIONS = [
     selector.SelectOptionDict(value="woolworths", label="Woolworths"),
@@ -179,6 +193,63 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
         return EXTERNAL_MODE_DISABLED
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Choose which options to edit."""
+        return self.async_show_menu(step_id="init", menu_options=["general", "discounts"])
+
+    async def async_step_discounts(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Configure the discounts that apply to each store."""
+        existing = self.config_entry.options.get(CONF_STORE_DISCOUNTS, {})
+        defaults = asdict(StoreDiscount())
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            saved = {}
+            for retailer, inputs in user_input.items():
+                values = {**defaults, **existing.get(retailer, {}), **inputs}
+                for key, (minimum, maximum, step, _) in _DISCOUNT_FIELDS.items():
+                    value = values[key]
+                    if (
+                        not isfinite(value)
+                        or value < minimum
+                        or (maximum is not None and value > maximum)
+                        or (step >= 0.5 and value % step != 0)
+                    ):
+                        errors["base"] = "invalid_discount"
+                if not errors:
+                    values["reset_day"] = int(values["reset_day"])
+                    saved[retailer] = values
+            if not errors:
+                return self.async_create_entry(
+                    title="",
+                    data={**self.config_entry.options, CONF_STORE_DISCOUNTS: {**existing, **saved}},
+                )
+
+        sections = {}
+        for retailer in ALL_RETAILERS:
+            values = {
+                **defaults,
+                **existing.get(retailer, {}),
+                **(user_input or {}).get(retailer, {}),
+            }
+            fields = {}
+            for key, (minimum, maximum, step, unit) in _DISCOUNT_FIELDS.items():
+                config = selector.NumberSelectorConfig(
+                    min=minimum, step=step, mode=selector.NumberSelectorMode.BOX
+                )
+                if maximum is not None:
+                    config["max"] = maximum
+                if unit is not None:
+                    config["unit_of_measurement"] = unit
+                fields[vol.Required(key, default=values[key])] = selector.NumberSelector(config)
+            sections[vol.Optional(str(retailer))] = section(vol.Schema(fields), {"collapsed": True})
+        return self.async_show_form(
+            step_id="discounts", data_schema=vol.Schema(sections), errors=errors
+        )
+
+    async def async_step_general(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
         """Manage AU Grocery Compare options."""
         errors: dict[str, str] = {}
         existing_token = str(self._current(CONF_BYO_TOKEN, "")).strip()
@@ -212,6 +283,7 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                 errors[CONF_BYO_URL] = "invalid_byo_url"
             else:
                 saved = {
+                    **self.config_entry.options,
                     CONF_POSTCODE: postcode,
                     CONF_ENABLED_STORES: enabled_stores,
                     CONF_RANKING_MODE: user_input[CONF_RANKING_MODE],
@@ -369,4 +441,4 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(step_id="general", data_schema=schema, errors=errors)

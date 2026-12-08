@@ -54,7 +54,16 @@ globalThis.customElements = {{
 class FakeShadowRoot {{
   constructor() {{ this.innerHTML = ""; }}
   querySelector() {{ return null; }}
-  querySelectorAll() {{ return []; }}
+  querySelectorAll(selector) {{
+    if (selector !== "[data-voucher-action]") return [];
+    this.voucherButtons = Array.from(this.innerHTML.matchAll(
+      /data-voucher-action="([^"]+)"\\s+data-retailer="([^"]+)" data-next-value="([^"]+)"/g
+    ), ([, voucherAction, retailer, nextValue]) => ({{
+      dataset: {{ voucherAction, retailer, nextValue }},
+      addEventListener(event, cb) {{ this[event] = cb; }},
+    }}));
+    return this.voucherButtons;
+  }}
 }}
 
 class FakeHTMLElement {{
@@ -251,8 +260,8 @@ card._activeTab = "shop";
 card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
-// 5. Apify provider health badge & v0.1.2 version check
-assert.equal(mod.CARD_VERSION, "0.1.2", "CARD_VERSION must be bumped to 0.1.2");
+// 5. Apify provider health badge & v0.2.0 version check
+assert.equal(mod.CARD_VERSION, "0.2.0", "CARD_VERSION must be bumped to 0.2.0");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
@@ -264,6 +273,85 @@ card._render();
 const apifyHtml = card.shadowRoot.innerHTML;
 assert.ok(apifyHtml.includes(">apify<"), "provider health popover must display apify source chip");
 assert.ok(apifyHtml.includes("status-ok"), "apify ok status pill rendered");
+
+// 6. Voucher state drives Shop prices, Compare prices, and one-tap controls.
+const offer = {{
+  discount_pct: 10, estimated_savings_aud: 18.40, min_basket_aud: 150,
+  beats_split_by_aud: 4.20, matched_items: 1, recommended: true,
+  applied_for_trip: false, used_this_period: false, resets_on: "2027-02-01",
+}};
+const coles = sampleItems[0].matches.coles;
+Object.assign(coles, {{
+  price_aud: 100, effective_price_aud: 95, effective_unit_price_aud: 47.5,
+  applied_discount_pct: 5,
+}});
+sampleItems[0].selected_store = "coles";
+card._state.items = sampleItems;
+card._state.summary = {{
+  split_total_aud: 190, total_active_items: 1, unmatched_count: 0,
+  store_totals_aud: {{ coles: 190 }}, store_matched_counts: {{ coles: 1 }},
+  recommended_retailer: "coles", monthly_opportunities: {{ coles: offer }},
+}};
+card._healthOpen = false;
+card._render();
+let html = card.shadowRoot.innerHTML;
+assert.ok(html.indexOf('class="summary-strip"') < html.indexOf('class="voucher-banner"'));
+assert.ok(html.includes("Big-list opportunity"));
+assert.ok(html.includes("save $18.40"));
+assert.ok(html.includes("$4.20 cheaper than splitting"));
+assert.ok(html.includes("$190.00 left"));
+assert.ok(html.includes("\N{MINUS SIGN}5%"));
+assert.ok(html.includes('title="Shelf price">$200.00'));
+const press = (action) => card.shadowRoot.voucherButtons.find((b) => b.dataset.voucherAction === action).click();
+await press("apply");
+assert.deepEqual(sentCommands.at(-1), {{
+  type: "au_grocery_compare/set_monthly_discount_trip", retailer: "coles", apply: true,
+}});
+
+offer.applied_for_trip = true;
+card._state.summary.trip_discount_rates = {{ coles: 0.10 }};
+card._state.summary.single_store_discount_rates = {{ coles: 0.10 }};
+card._state.summary.split_total_aud = 171;
+card._state.summary.store_totals_aud.coles = 171;
+card._render();
+html = card.shadowRoot.innerHTML;
+assert.ok(html.includes("$171.00 left"));
+assert.ok(html.includes("\N{MINUS SIGN}14.5%"));
+assert.ok(html.includes('aria-pressed="true"'));
+card._activeTab = "compare";
+card._render();
+html = card.shadowRoot.innerHTML;
+assert.ok(html.includes("$85.50"));
+assert.ok(html.includes("$42.75 / L"));
+assert.ok(html.includes('title="Shelf price">$100.00'));
+assert.ok(html.includes('<div class="tile-price">$171.00</div>'));
+await press("used");
+assert.deepEqual(sentCommands.at(-1), {{
+  type: "au_grocery_compare/mark_monthly_discount_used", retailer: "coles", used: true,
+}});
+
+offer.applied_for_trip = false;
+offer.used_this_period = true;
+offer.recommended = false;
+card._state.summary.recommended_retailer = null;
+card._healthOpen = true;
+card._render();
+assert.ok(!card.shadowRoot.innerHTML.includes('class="voucher-banner"'));
+assert.ok(card.shadowRoot.innerHTML.includes("Undo used"));
+assert.ok(card.shadowRoot.innerHTML.includes("Resets 2027-02-01"));
+await press("used");
+assert.deepEqual(sentCommands.at(-1), {{
+  type: "au_grocery_compare/mark_monthly_discount_used", retailer: "coles", used: false,
+}});
+offer.used_this_period = false;
+offer.below_threshold = true;
+card._healthOpen = false;
+card._render();
+html = card.shadowRoot.innerHTML;
+assert.ok(html.includes('class="voucher-hint"'));
+assert.ok(html.includes("Save Coles 10% monthly voucher"));
+assert.ok(html.includes("for a $150+ shop"));
+assert.ok(!html.includes("Mark used"));
 
 console.log("FRONTEND_TESTS_OK");
 """

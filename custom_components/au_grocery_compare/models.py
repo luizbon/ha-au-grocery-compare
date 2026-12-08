@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from enum import StrEnum
 from typing import Any
 
@@ -20,6 +21,83 @@ ALL_RETAILERS: tuple[RetailerId, ...] = (
     RetailerId.COLES,
     RetailerId.ALDI,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class StoreDiscount:
+    """Optional store discounts and monthly recommendation settings."""
+
+    always_on_discount_pct: float = 0.0
+    monthly_discount_pct: float = 0.0
+    cap_aud: float = 50.0
+    min_basket_aud: float = 150.0
+    min_savings_aud: float = 10.0
+    reset_day: int = 1
+
+    def savings(self, subtotal: float) -> float:
+        """Apply the monthly percentage to the subtotal after always-on discounts."""
+        discount = subtotal * self.monthly_discount_pct / 100
+        return min(discount, self.cap_aud) if self.cap_aud > 0 else discount
+
+
+def monthly_period(today: date, reset_day: int) -> tuple[str, str]:
+    """Return the current period key and the next local reset date."""
+    this_reset = today.replace(day=reset_day)
+    if today < this_reset:
+        previous_month = this_reset.replace(day=1) - timedelta(days=1)
+        return previous_month.replace(day=reset_day).isoformat(), this_reset.isoformat()
+    next_month = today.replace(day=28) + timedelta(days=4)
+    return this_reset.isoformat(), next_month.replace(day=reset_day).isoformat()
+
+
+@dataclass(frozen=True, slots=True)
+class MonthlyVoucher:
+    """Current availability and trip selection for a configured store."""
+
+    used_this_period: bool
+    applied_for_trip: bool
+    resets_on: str
+
+
+@dataclass(frozen=True, slots=True)
+class MonthlyOpportunity:
+    """An estimate comparing a monthly voucher with the usual split basket."""
+
+    voucher: MonthlyVoucher
+    discount_pct: float
+    min_basket_aud: float
+    estimated_savings_aud: float
+    store_basket_aud: float
+    all_at_store_total_aud: float | None
+    beats_split_by_aud: float | None
+    split_with_voucher_total_aud: float | None
+    matched_items: int
+    recommended: bool
+    below_threshold: bool
+
+    def sensor_attributes(self) -> dict[str, Any]:
+        """Return the fields exposed in Home Assistant."""
+        return {
+            "discount_pct": self.discount_pct,
+            "estimated_savings_aud": round(self.estimated_savings_aud, 2),
+            "store_basket_aud": round(self.store_basket_aud, 2),
+            "all_at_store_total_aud": self.all_at_store_total_aud,
+            "beats_split_by_aud": self.beats_split_by_aud,
+            "used_this_period": self.voucher.used_this_period,
+            "resets_on": self.voucher.resets_on,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        """Return the estimates and voucher controls for the card."""
+        return {
+            **self.sensor_attributes(),
+            "applied_for_trip": self.voucher.applied_for_trip,
+            "min_basket_aud": self.min_basket_aud,
+            "split_with_voucher_total_aud": self.split_with_voucher_total_aud,
+            "matched_items": self.matched_items,
+            "recommended": self.recommended,
+            "below_threshold": self.below_threshold,
+        }
 
 
 @dataclass(slots=True)
@@ -42,10 +120,27 @@ class ProductCandidate:
     product_url: str | None = None
     source: str = "direct"  # direct | byo | cache
     fetched_at: str = ""
+    applied_discount_pct: float = 0.0
+
+    @property
+    def effective_price_aud(self) -> float:
+        """Return the pack price after the always-on percentage."""
+        return self.price_aud * (1 - self.applied_discount_pct / 100)
+
+    @property
+    def effective_unit_price_aud(self) -> float | None:
+        """Return the unit price after the always-on percentage, when present."""
+        if self.unit_price_aud is None:
+            return None
+        return self.unit_price_aud * (1 - self.applied_discount_pct / 100)
 
     def as_cached(self) -> ProductCandidate:
         """Return a copy marked as coming from cache."""
         return replace(self, source="cache")
+
+    def with_discount(self, pct: float) -> ProductCandidate:
+        """Return shelf pricing with the configured always-on discount."""
+        return replace(self, applied_discount_pct=pct)
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize candidate to JSON-safe dictionary."""
@@ -56,6 +151,9 @@ class ProductCandidate:
             "brand": self.brand,
             "pack_size_text": self.pack_size_text,
             "price_aud": round(float(self.price_aud), 2),
+            "effective_price_aud": self.effective_price_aud,
+            "effective_unit_price_aud": self.effective_unit_price_aud,
+            "applied_discount_pct": self.applied_discount_pct,
             "was_price_aud": round(float(self.was_price_aud), 2)
             if self.was_price_aud is not None
             else None,
@@ -96,6 +194,7 @@ class ProductCandidate:
             product_url=data.get("product_url"),
             source=str(data.get("source", "direct")),
             fetched_at=str(data.get("fetched_at", "")),
+            applied_discount_pct=float(data.get("applied_discount_pct", 0.0)),
         )
 
 
@@ -145,8 +244,17 @@ class GroceryItem:
     selected_store: RetailerId | None = None
     manual_store_override: bool = False
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, discounts: dict[RetailerId, StoreDiscount] | None = None) -> dict[str, Any]:
         """Serialize item to JSON-safe dictionary."""
+
+        def candidate_payload(candidate: ProductCandidate) -> dict[str, Any]:
+            if discounts is not None:
+                discount = discounts.get(candidate.retailer)
+                candidate = candidate.with_discount(
+                    discount.always_on_discount_pct if discount else 0
+                )
+            return candidate.to_dict()
+
         return {
             "uid": self.uid,
             "name": self.name,
@@ -155,8 +263,10 @@ class GroceryItem:
             "bought": bool(self.bought),
             "bought_at": self.bought_at,
             "bought_store": str(self.bought_store) if self.bought_store else None,
-            "matches": {str(k): v.to_dict() for k, v in self.matches.items()},
-            "candidates": {str(k): [c.to_dict() for c in v] for k, v in self.candidates.items()},
+            "matches": {str(k): candidate_payload(v) for k, v in self.matches.items()},
+            "candidates": {
+                str(k): [candidate_payload(c) for c in v] for k, v in self.candidates.items()
+            },
             "pinned": {str(k): v for k, v in self.pinned.items()},
             "selected_store": str(self.selected_store) if self.selected_store else None,
             "manual_store_override": bool(self.manual_store_override),
@@ -244,6 +354,23 @@ class BasketSummary:
     best_single_store_complete: bool = False
     potential_savings_aud: float | None = 0.0
     by_store_buckets: dict[RetailerId, StoreBucketMetrics] = field(default_factory=dict)
+    baseline_split_total_aud: float | None = None
+    monthly_opportunities: dict[RetailerId, MonthlyOpportunity] = field(default_factory=dict)
+    trip_discount_rates: dict[RetailerId, float] = field(default_factory=dict)
+    single_store_discount_rates: dict[RetailerId, float] = field(default_factory=dict)
+
+    @property
+    def recommended_retailer(self) -> RetailerId | None:
+        """Choose the recommended retailer with the largest voucher savings."""
+        return max(
+            (
+                store
+                for store, opportunity in self.monthly_opportunities.items()
+                if opportunity.recommended
+            ),
+            key=lambda store: self.monthly_opportunities[store].estimated_savings_aud,
+            default=None,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize basket summary to JSON-safe dictionary."""
@@ -264,4 +391,11 @@ class BasketSummary:
             if self.potential_savings_aud is not None
             else None,
             "by_store_buckets": {str(k): v.to_dict() for k, v in self.by_store_buckets.items()},
+            "baseline_split_total_aud": self.baseline_split_total_aud,
+            "monthly_opportunities": {
+                str(k): v.to_dict() for k, v in self.monthly_opportunities.items()
+            },
+            "recommended_retailer": self.recommended_retailer,
+            "trip_discount_rates": self.trip_discount_rates,
+            "single_store_discount_rates": self.single_store_discount_rates,
         }

@@ -20,6 +20,13 @@
     "step": {
       "init": {
         "title": "AU Grocery Compare Options",
+        "menu_options": {
+          "general": "General & Providers",
+          "discounts": "Store Discounts & Monthly Vouchers"
+        }
+      },
+      "general": {
+        "title": "General & Providers",
         "description": "Adjust store selection, ranking metric, caching, request throttling, or configure native Apify / Custom REST lookup for Woolworths or blocked stores.",
         "data": {
           "postcode": "Australian postcode (4 digits)",
@@ -35,6 +42,45 @@
           "byo_url": "Custom REST endpoint URL (http:// or https://)",
           "byo_token": "Apify / Custom REST API token (leave blank to keep existing)"
         }
+      },
+      "discounts": {
+        "title": "Store Discounts & Monthly Vouchers",
+        "description": "Enter your discounts for each store. Set either percentage to 0 to disable it. A cap of 0 allows unlimited voucher savings. Reset days use the Home Assistant time zone.",
+        "sections": {
+          "woolworths": {
+            "name": "Woolworths",
+            "data": {
+              "always_on_discount_pct": "Always-on discount",
+              "monthly_discount_pct": "Monthly voucher discount",
+              "cap_aud": "Monthly voucher savings cap",
+              "min_basket_aud": "Minimum basket for a recommendation",
+              "min_savings_aud": "Minimum voucher savings for a recommendation",
+              "reset_day": "Monthly reset day"
+            }
+          },
+          "coles": {
+            "name": "Coles",
+            "data": {
+              "always_on_discount_pct": "Always-on discount",
+              "monthly_discount_pct": "Monthly voucher discount",
+              "cap_aud": "Monthly voucher savings cap",
+              "min_basket_aud": "Minimum basket for a recommendation",
+              "min_savings_aud": "Minimum voucher savings for a recommendation",
+              "reset_day": "Monthly reset day"
+            }
+          },
+          "aldi": {
+            "name": "ALDI",
+            "data": {
+              "always_on_discount_pct": "Always-on discount",
+              "monthly_discount_pct": "Monthly voucher discount",
+              "cap_aud": "Monthly voucher savings cap",
+              "min_basket_aud": "Minimum basket for a recommendation",
+              "min_savings_aud": "Minimum voucher savings for a recommendation",
+              "reset_day": "Monthly reset day"
+            }
+          }
+        }
       }
     },
     "error": {
@@ -42,7 +88,8 @@
       "no_stores_selected": "Select at least one supermarket to compare.",
       "invalid_apify_actor": "Enter a valid Apify actor ID such as serenido~au-supermarket-prices.",
       "missing_api_token": "Enter your Apify API token (kept masked and sent only via Authorization Bearer header).",
-      "invalid_byo_url": "Enter a valid http:// or https:// URL when Custom REST mode is enabled."
+      "invalid_byo_url": "Enter a valid http:// or https:// URL when Custom REST mode is enabled.",
+      "invalid_discount": "Use half-percentage-point increments between 0% and 50%, non-negative AUD amounts, and a whole reset day between 1 and 28."
     }
   }
 }

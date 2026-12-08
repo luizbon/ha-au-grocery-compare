@@ -55,6 +55,13 @@ def _round_or_none(value: float | None) -> float | None:
     return round(value, 2) if value is not None else None
 
 
+def _monthly_discount_attrs(coordinator: GroceryCompareCoordinator) -> dict[str, Any]:
+    summary = coordinator.summary
+    if (retailer := summary.recommended_retailer) is None:
+        return {}
+    return summary.monthly_opportunities[retailer].sensor_attributes()
+
+
 SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
     GrocerySensorDescription(
         key="split_total",
@@ -116,6 +123,15 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
             else None,
             "best_single_store_complete": c.summary.best_single_store_complete,
         },
+    ),
+    GrocerySensorDescription(
+        key="monthly_discount_opportunity",
+        name="AU Grocery Monthly Discount Opportunity",
+        device_class=SensorDeviceClass.ENUM,
+        options=["none", *(str(retailer) for retailer in ALL_RETAILERS)],
+        icon="mdi:ticket-percent-outline",
+        value_fn=lambda c: c.summary.recommended_retailer or "none",
+        attrs_fn=_monthly_discount_attrs,
     ),
     GrocerySensorDescription(
         key="provider_status",

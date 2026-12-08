@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.au_grocery_compare.const import (
@@ -21,6 +22,7 @@ from custom_components.au_grocery_compare.const import (
     CONF_MAX_CANDIDATES,
     CONF_POSTCODE,
     CONF_RANKING_MODE,
+    CONF_STORE_DISCOUNTS,
     CONF_THROTTLE_SECONDS,
     DOMAIN,
     EXTERNAL_MODE_APIFY,
@@ -91,12 +93,18 @@ async def test_options_flow_validates_custom_rest_url_and_preserves_token(
             CONF_BYO_ENABLED: True,
             CONF_BYO_URL: "https://example.test/prices",
             CONF_BYO_TOKEN: "existing-secret-token",
+            CONF_STORE_DISCOUNTS: {"coles": {"always_on_discount_pct": 5.0}},
         },
     )
     entry.add_to_hass(hass)
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["menu_options"] == ["general", "discounts"]
+    result = await hass.config_entries.options.async_configure(
+        menu["flow_id"], {"next_step_id": "general"}
+    )
+    assert result["step_id"] == "general"
 
     # Reject non-http(s) URL (SSRF / file scheme guard)
     res_bad_url = await hass.config_entries.options.async_configure(
@@ -145,6 +153,7 @@ async def test_options_flow_validates_custom_rest_url_and_preserves_token(
     assert res_ok["data"][CONF_EXTERNAL_PROVIDER_MODE] == EXTERNAL_MODE_CUSTOM_REST
     assert res_ok["data"][CONF_EXTERNAL_TIMEOUT_SECONDS] == 40
     assert res_ok["data"][CONF_BYO_TOKEN] == "existing-secret-token"
+    assert entry.options[CONF_STORE_DISCOUNTS] == {"coles": {"always_on_discount_pct": 5.0}}
 
 
 async def test_options_flow_apify_validation_and_actor_normalization(
@@ -162,8 +171,13 @@ async def test_options_flow_apify_validation_and_actor_normalization(
     )
     entry.add_to_hass(hass)
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert result["type"] is FlowResultType.FORM
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    assert menu["type"] is FlowResultType.MENU
+    assert menu["menu_options"] == ["general", "discounts"]
+    result = await hass.config_entries.options.async_configure(
+        menu["flow_id"], {"next_step_id": "general"}
+    )
+    assert result["step_id"] == "general"
 
     # Invalid actor ID rejected
     res_bad_actor = await hass.config_entries.options.async_configure(
@@ -231,3 +245,66 @@ async def test_options_flow_apify_validation_and_actor_normalization(
     assert res_ok["data"][CONF_EXTERNAL_ROUTING] == ROUTING_WOOLWORTHS_ONLY
     assert res_ok["data"][CONF_EXTERNAL_TIMEOUT_SECONDS] == 45
     assert res_ok["data"][CONF_BYO_TOKEN] == "apify_test_token"
+
+
+async def test_discount_options_open_legacy_entry_and_validate_per_store(
+    hass: HomeAssistant,
+) -> None:
+    """A v0.1.2 entry exposes disabled defaults and retains its provider options."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=1,
+        data={CONF_POSTCODE: "2000"},
+        options={CONF_BYO_TOKEN: "example-token", CONF_RANKING_MODE: RANKING_PACK_PRICE},
+    )
+    entry.add_to_hass(hass)
+    menu = await hass.config_entries.options.async_init(entry.entry_id)
+    form = await hass.config_entries.options.async_configure(
+        menu["flow_id"], {"next_step_id": "discounts"}
+    )
+    assert form["step_id"] == "discounts"
+    retailers = {str(key): section for key, section in form["data_schema"].schema.items()}
+    assert set(retailers) == {"woolworths", "coles", "aldi"}
+    defaults = retailers["coles"]({})
+    assert defaults == {
+        "always_on_discount_pct": 0.0,
+        "monthly_discount_pct": 0.0,
+        "cap_aud": 50.0,
+        "min_basket_aud": 150.0,
+        "min_savings_aud": 10.0,
+        "reset_day": 1.0,
+    }
+    for invalid in (
+        {"always_on_discount_pct": 5.25},
+        {"min_basket_aud": float("nan")},
+        {"min_savings_aud": float("inf")},
+        {"reset_day": 1.5},
+    ):
+        error = await hass.config_entries.options.async_configure(
+            form["flow_id"], {"coles": {**defaults, **invalid}}
+        )
+        assert error["type"] is FlowResultType.FORM
+        assert error["errors"]
+        assert CONF_STORE_DISCOUNTS not in entry.options
+    for invalid in ({"monthly_discount_pct": 50.1}, {"cap_aud": -1}, {"reset_day": 29}):
+        with pytest.raises(InvalidData):
+            await hass.config_entries.options.async_configure(
+                form["flow_id"], {"coles": {**defaults, **invalid}}
+            )
+
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"],
+        {
+            "coles": {**defaults, "always_on_discount_pct": 5.5, "cap_aud": 0},
+            "aldi": {**defaults, "monthly_discount_pct": 10, "reset_day": 28},
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_BYO_TOKEN] == "example-token"
+    assert entry.options[CONF_RANKING_MODE] == RANKING_PACK_PRICE
+    assert entry.data[CONF_POSTCODE] == "2000"
+    persisted = entry.options[CONF_STORE_DISCOUNTS]
+    assert persisted["coles"]["always_on_discount_pct"] == 5.5
+    assert persisted["coles"]["cap_aud"] == 0
+    assert persisted["aldi"]["monthly_discount_pct"] == 10
+    assert persisted["aldi"]["reset_day"] == 28

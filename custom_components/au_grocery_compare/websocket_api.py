@@ -7,14 +7,17 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
     DOMAIN,
     WS_ADD_ITEM,
     WS_CLEAR_BOUGHT,
+    WS_MARK_MONTHLY_DISCOUNT_USED,
     WS_REFRESH,
     WS_REMOVE_ITEM,
     WS_SELECT_CANDIDATE,
+    WS_SET_MONTHLY_DISCOUNT_TRIP,
     WS_SUBSCRIBE,
     WS_TOGGLE_BOUGHT,
     WS_UNPIN_MATCH,
@@ -51,6 +54,8 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_select_candidate)
     websocket_api.async_register_command(hass, ws_unpin_match)
     websocket_api.async_register_command(hass, ws_refresh)
+    websocket_api.async_register_command(hass, ws_set_monthly_discount_trip)
+    websocket_api.async_register_command(hass, ws_mark_monthly_discount_used)
 
 
 @websocket_api.websocket_command(
@@ -105,7 +110,9 @@ async def ws_add_item(
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_input", str(err))
         return
-    connection.send_result(msg["id"], {"uid": item.uid, "item": item.to_dict()})
+    connection.send_result(
+        msg["id"], {"uid": item.uid, "item": item.to_dict(coordinator.store_discounts)}
+    )
 
 
 @websocket_api.websocket_command(
@@ -142,7 +149,7 @@ async def ws_update_item(
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    connection.send_result(msg["id"], {"item": item.to_dict()})
+    connection.send_result(msg["id"], {"item": item.to_dict(coordinator.store_discounts)})
 
 
 @websocket_api.websocket_command(
@@ -174,7 +181,7 @@ async def ws_toggle_bought(
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    connection.send_result(msg["id"], {"item": item.to_dict()})
+    connection.send_result(msg["id"], {"item": item.to_dict(coordinator.store_discounts)})
 
 
 @websocket_api.websocket_command(
@@ -252,7 +259,7 @@ async def ws_select_candidate(
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    connection.send_result(msg["id"], {"item": item.to_dict()})
+    connection.send_result(msg["id"], {"item": item.to_dict(coordinator.store_discounts)})
 
 
 @websocket_api.websocket_command(
@@ -299,3 +306,55 @@ async def ws_refresh(
         return
     await coordinator.async_refresh_prices(uid=msg.get("uid"), force=msg["force"])
     connection.send_result(msg["id"], coordinator.get_frontend_payload())
+
+
+async def _async_update_monthly_voucher(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+    *,
+    apply: bool | None = None,
+    used: bool | None = None,
+) -> None:
+    coordinator = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        connection.send_error(msg["id"], "not_found", "AU Grocery Compare is not configured")
+        return
+    try:
+        await coordinator.async_set_monthly_voucher(msg["retailer"], apply=apply, used=used)
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "invalid_voucher", str(err))
+        return
+    connection.send_result(msg["id"], coordinator.get_frontend_payload())
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SET_MONTHLY_DISCOUNT_TRIP,
+        vol.Required("retailer"): _RETAILER_VALUES,
+        vol.Required("apply"): bool,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_set_monthly_discount_trip(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Set whether a voucher is included in current trip estimates."""
+    await _async_update_monthly_voucher(hass, connection, msg, apply=msg["apply"])
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_MARK_MONTHLY_DISCOUNT_USED,
+        vol.Required("retailer"): _RETAILER_VALUES,
+        vol.Required("used"): bool,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_mark_monthly_discount_used(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Record or undo voucher use for the current reset period."""
+    await _async_update_monthly_voucher(hass, connection, msg, used=msg["used"])
