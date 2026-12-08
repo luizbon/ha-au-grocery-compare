@@ -23,9 +23,11 @@ from custom_components.au_grocery_compare.const import (
     DOMAIN,
     EXTERNAL_MODE_APIFY,
     ROUTING_ALL_ENABLED,
+    ROUTING_WOOLWORTHS_ONLY,
     WS_ADD_ITEM,
     WS_SEARCH_SUGGESTIONS,
     WS_SELECT_CANDIDATE,
+    WS_SUBSCRIBE,
 )
 from custom_components.au_grocery_compare.models import ProductCandidate, RetailerId
 from custom_components.au_grocery_compare.providers import (
@@ -405,3 +407,210 @@ async def test_unit_price_text_is_rewritten_only_when_a_discount_changes_it(
         "unknown": "unknown wording",
         "full": "full wording",
     }
+
+
+async def test_picked_private_label_uses_clean_cross_store_query_and_skips_picked_store(
+    hass: HomeAssistant, hass_ws_client, monkeypatch
+) -> None:
+    """Picking a private-label suggestion searches other stores cleanly and skips re-fetching itself."""
+    entry = await _setup(hass, stores=["aldi", "coles"])
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    # Pre-seed a permanent pin under the clean generic query to verify pin alignment.
+    pinned_coles = ProductCandidate(
+        RetailerId.COLES, "c-pinned", "Coles Full Cream Milk 2L", "Coles", "2L", 3.40
+    )
+    coordinator.store.pin_match("full cream milk 2l", RetailerId.COLES, pinned_coles)
+    coordinator._schedule_debounced_lookup = lambda uid: None
+
+    called_queries: list[tuple[RetailerId, str]] = []
+
+    async def fake_aldi_search(self, query: str, postcode: str, limit: int) -> ProviderResult:
+        called_queries.append((RetailerId.ALDI, query))
+        return ProviderResult(
+            RetailerId.ALDI,
+            "ok",
+            [
+                ProductCandidate(
+                    RetailerId.ALDI,
+                    "a-farmdale",
+                    "Farmdale Full Cream Milk 2L",
+                    "Farmdale",
+                    "2 l",
+                    3.39,
+                    unit_price_aud=1.70,
+                    unit_measure="L",
+                    unit_price_display="$1.70 / L",
+                )
+            ],
+        )
+
+    async def fake_coles_search(self, query: str, postcode: str, limit: int) -> ProviderResult:
+        called_queries.append((RetailerId.COLES, query))
+        return ProviderResult(
+            RetailerId.COLES,
+            "ok",
+            [
+                ProductCandidate(
+                    RetailerId.COLES,
+                    "c-other",
+                    "Coles Light Milk 2L",
+                    "Coles",
+                    "2L",
+                    3.35,
+                    unit_price_aud=1.68,
+                    unit_measure="L",
+                    unit_price_display="$1.68 / L",
+                ),
+                pinned_coles,
+            ],
+        )
+
+    monkeypatch.setattr(AldiProvider, "search", fake_aldi_search)
+    monkeypatch.setattr(ColesProvider, "search", fake_coles_search)
+
+    client = await hass_ws_client(hass)
+    found = await _call(client, {"type": WS_SEARCH_SUGGESTIONS, "query": "milk", "limit": 8})
+    picked = next(s for s in found["result"]["suggestions"] if s["retailer"] == "aldi")
+    called_queries.clear()
+
+    added = await _call(
+        client,
+        {
+            "type": WS_ADD_ITEM,
+            "name": picked["name"],
+            "search_query": "milk",
+            "suggestion": {"retailer": "aldi", "product_id": picked["product_id"]},
+        },
+    )
+    item = added["result"]["item"]
+    uid = added["result"]["uid"]
+    assert item["name"] == "Farmdale Full Cream Milk 2L"
+    assert item["search_query"] == "Full Cream Milk 2L"
+    assert item["normalized_query"] == "full cream milk 2l"
+    assert item["searching_stores"] == ["coles"]
+    assert item["pending_lookup"] is True
+    assert item["pinned"] == {"coles": "c-pinned"}
+
+    # Initial non-forced lookup skips ALDI and queries Coles with the clean store-agnostic query.
+    await coordinator._async_lookup_uids([uid], force=False)
+    assert called_queries == [(RetailerId.COLES, "Full Cream Milk 2L")]
+    stored = coordinator.store.get_item(uid)
+    assert stored is not None
+    assert stored.matches[RetailerId.ALDI].product_id == "a-farmdale"
+    assert stored.matches[RetailerId.COLES].product_id == "c-pinned"
+    assert coordinator._searching_stores.get(uid) is None
+
+
+async def test_add_item_reuses_fresh_typeahead_cache_without_duplicate_requests(
+    hass: HomeAssistant,
+) -> None:
+    """Typing a query and adding it reuses fresh suggestion results instead of fetching twice."""
+    entry = await _setup(hass, stores=["aldi", "coles"])
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator._schedule_debounced_lookup = lambda uid: None
+
+    with aioresponses() as mocked:
+        _mock_native(mocked)
+        await coordinator.suggestions.async_search("milk", 8)
+        assert _hosts(mocked) == ["api.aldi.com.au", "www.coles.com.au"]
+        # Suggestion search still leaves persistent storage untouched.
+        assert coordinator.store.cache_keys == []
+
+        item = await coordinator.async_add_item("milk")
+        await coordinator._async_lookup_uids([item.uid], force=False)
+        # Zero extra HTTP calls to ALDI or Coles!
+        assert _hosts(mocked) == ["api.aldi.com.au", "www.coles.com.au"]
+        assert RetailerId.ALDI in item.matches
+        assert RetailerId.COLES in item.matches
+
+
+async def test_progressive_per_store_streaming_and_searching_stores_broadcasts(
+    hass: HomeAssistant, hass_ws_client, monkeypatch
+) -> None:
+    """Fast stores broadcast results immediately while slower stores still report searching_stores."""
+    entry = await _setup(hass, stores=["aldi", "coles"])
+    coordinator = hass.data[DOMAIN][entry.entry_id]
+    coordinator._schedule_debounced_lookup = lambda uid: None
+
+    coles_gate = asyncio.Event()
+
+    async def fast_aldi(self, query: str, postcode: str, limit: int) -> ProviderResult:
+        return ProviderResult(
+            RetailerId.ALDI,
+            "ok",
+            [ProductCandidate(RetailerId.ALDI, "a1", "Farmdale Milk 2L", "Farmdale", "2L", 3.39)],
+        )
+
+    async def slow_coles(self, query: str, postcode: str, limit: int) -> ProviderResult:
+        await coles_gate.wait()
+        return ProviderResult(
+            RetailerId.COLES,
+            "ok",
+            [ProductCandidate(RetailerId.COLES, "c1", "Coles Milk 2L", "Coles", "2L", 3.40)],
+        )
+
+    monkeypatch.setattr(AldiProvider, "search", fast_aldi)
+    monkeypatch.setattr(ColesProvider, "search", slow_coles)
+
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({"type": WS_SUBSCRIBE})
+    assert (await client.receive_json())["success"]
+    _initial = await client.receive_json()
+
+    item = await coordinator.async_add_item("milk")
+    add_event = (await client.receive_json())["event"]
+    assert add_event["items"][0]["searching_stores"] == ["aldi", "coles"]
+    assert add_event["items"][0]["pending_lookup"] is True
+    assert add_event["pending_lookup_uids"] == [item.uid]
+
+    lookup_task = asyncio.create_task(coordinator._async_lookup_uids([item.uid], force=False))
+
+    # Consume start broadcast, then wait for ALDI completion while Coles is still blocked!
+    partial_event = None
+    for _ in range(3):
+        ev = (await client.receive_json())["event"]
+        it = ev["items"][0]
+        if "aldi" in it["matches"]:
+            partial_event = it
+            break
+    assert partial_event is not None
+    assert "aldi" in partial_event["matches"]
+    assert "coles" not in partial_event["matches"]
+    assert partial_event["searching_stores"] == ["coles"]
+    assert partial_event["pending_lookup"] is True
+
+    # Now release Coles and confirm final broadcast clears searching_stores.
+    coles_gate.set()
+    await lookup_task
+    final_event = (await client.receive_json())["event"]["items"][0]
+    assert "aldi" in final_event["matches"]
+    assert "coles" in final_event["matches"]
+    assert final_event["searching_stores"] == []
+    assert final_event["pending_lookup"] is False
+
+
+async def test_startup_provider_health_is_honest_before_first_lookup(hass: HomeAssistant) -> None:
+    """Unverified stores start 'unchecked' and unconfigured direct Woolworths starts 'blocked'."""
+    default_entry = await _setup(hass, stores=["woolworths", "coles", "aldi"])
+    default_coord = hass.data[DOMAIN][default_entry.entry_id]
+    assert default_coord.provider_health[RetailerId.ALDI].status == "unchecked"
+    assert default_coord.provider_health[RetailerId.COLES].status == "unchecked"
+    assert default_coord.provider_health[RetailerId.WOOLWORTHS].status == "blocked"
+    assert default_coord.overall_provider_status == "degraded"
+
+    apify_entry = await _setup(
+        hass,
+        stores=["woolworths", "coles", "aldi"],
+        options={
+            CONF_EXTERNAL_PROVIDER_MODE: EXTERNAL_MODE_APIFY,
+            CONF_EXTERNAL_ROUTING: ROUTING_WOOLWORTHS_ONLY,
+            CONF_APIFY_ACTOR_ID: "owner~actor",
+            CONF_BYO_TOKEN: "example-token",
+        },
+    )
+    apify_coord = hass.data[DOMAIN][apify_entry.entry_id]
+    assert apify_coord.provider_health[RetailerId.WOOLWORTHS].status == "unchecked"
+    assert apify_coord.provider_health[RetailerId.WOOLWORTHS].source == "apify"
+    assert apify_coord.provider_health[RetailerId.COLES].status == "unchecked"
+    assert apify_coord.provider_health[RetailerId.ALDI].status == "unchecked"
+    assert apify_coord.overall_provider_status == "unchecked"

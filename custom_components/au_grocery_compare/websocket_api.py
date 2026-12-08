@@ -109,6 +109,7 @@ def ws_subscribe(
         vol.Required("type"): WS_ADD_ITEM,
         vol.Required("name"): str,
         vol.Optional("quantity", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=99)),
+        vol.Optional("search_query"): str,
         vol.Optional("suggestion"): {
             vol.Required("retailer"): _RETAILER_VALUES,
             vol.Required("product_id"): str,
@@ -133,13 +134,12 @@ async def ws_add_item(
             msg["name"],
             quantity=msg["quantity"],
             suggestion=(picked["retailer"], picked["product_id"]) if picked else None,
+            search_query=msg.get("search_query"),
         )
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_input", str(err))
         return
-    connection.send_result(
-        msg["id"], {"uid": item.uid, "item": item.to_dict(coordinator.store_discounts)}
-    )
+    connection.send_result(msg["id"], {"uid": item.uid, "item": coordinator.serialize_item(item)})
 
 
 @websocket_api.websocket_command(
@@ -176,7 +176,7 @@ async def ws_update_item(
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    connection.send_result(msg["id"], {"item": item.to_dict(coordinator.store_discounts)})
+    connection.send_result(msg["id"], {"item": coordinator.serialize_item(item)})
 
 
 @websocket_api.websocket_command(
@@ -208,7 +208,7 @@ async def ws_toggle_bought(
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    connection.send_result(msg["id"], {"item": item.to_dict(coordinator.store_discounts)})
+    connection.send_result(msg["id"], {"item": coordinator.serialize_item(item)})
 
 
 @websocket_api.websocket_command(
@@ -286,7 +286,7 @@ async def ws_select_candidate(
     except KeyError as err:
         connection.send_error(msg["id"], "not_found", str(err))
         return
-    connection.send_result(msg["id"], {"item": item.to_dict(coordinator.store_discounts)})
+    connection.send_result(msg["id"], {"item": coordinator.serialize_item(item)})
 
 
 @websocket_api.websocket_command(

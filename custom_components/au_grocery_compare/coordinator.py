@@ -60,7 +60,7 @@ from .const import (
     ROUTING_BLOCKED_FALLBACK,
     ROUTING_WOOLWORTHS_ONLY,
 )
-from .matcher import normalize_query, rank_candidates
+from .matcher import build_cross_store_query, normalize_query, rank_candidates
 from .models import (
     ALL_RETAILERS,
     BasketSummary,
@@ -104,23 +104,20 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         self.store = GroceryStore(hass, entry.entry_id)
         self.suggestions = SuggestionSearch(self)
         self.summary = BasketSummary()
-        self.provider_health: dict[RetailerId, ProviderHealth] = {
-            r: ProviderHealth(
-                retailer=r,
-                status="ok",
-                pricing_scope=_DEFAULT_PRICING_SCOPE[r],
-            )
-            for r in ALL_RETAILERS
-        }
         self._ws_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._debounce_handle: asyncio.TimerHandle | None = None
         self._pending_lookup_uids: set[str] = set()
+        self._searching_stores: dict[str, list[RetailerId]] = {}
+        self._skip_initial_stores: dict[str, set[RetailerId]] = {}
         self._lookup_lock = asyncio.Lock()
         self._voucher_lock = asyncio.Lock()
         self._unsub_midnight: Callable[[], None] | None = None
 
         self._throttlers: dict[RetailerId, RetailerThrottler] = {}
         self._rebuild_throttlers()
+        self.provider_health: dict[RetailerId, ProviderHealth] = {
+            r: self._initial_provider_health(r) for r in ALL_RETAILERS
+        }
 
         super().__init__(
             hass,
@@ -304,14 +301,45 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             timeout_seconds=self.external_timeout_seconds,
         )
 
+    def _initial_provider_health(self, retailer: RetailerId) -> ProviderHealth:
+        """Compute honest startup health before a store's first lookup completes."""
+        if retailer not in self.enabled_stores:
+            return ProviderHealth(
+                retailer=retailer,
+                status="disabled",
+                pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
+            )
+        byo_mode = self.byo_mode_for(retailer)
+        if retailer == RetailerId.WOOLWORTHS and byo_mode == BYO_MODE_NONE:
+            return ProviderHealth(
+                retailer=retailer,
+                status="blocked",
+                last_error=(
+                    "Direct Woolworths lookups are blocked by Akamai "
+                    "(configure Apify or Custom REST in Options Flow)"
+                ),
+                source="direct",
+                pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
+            )
+        if byo_mode == BYO_MODE_OVERRIDE:
+            source = "apify" if self.external_provider_mode == EXTERNAL_MODE_APIFY else "byo"
+            return ProviderHealth(
+                retailer=retailer,
+                status="unchecked",
+                source=source,
+                pricing_scope="postcode",
+            )
+        return ProviderHealth(
+            retailer=retailer,
+            status="unchecked",
+            source="direct",
+            pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
+        )
+
     async def async_initialize(self) -> None:
         """Load persisted store and compute initial basket summary."""
         await self.store.async_load()
-        for retailer in ALL_RETAILERS:
-            if retailer not in self.enabled_stores:
-                self.provider_health[retailer] = ProviderHealth(
-                    retailer=retailer, status="disabled"
-                )
+        self.provider_health = {r: self._initial_provider_health(r) for r in ALL_RETAILERS}
         self._recompute_summary()
         self.async_set_updated_data(self.summary)
         # Always armed: a voucher can be added from the card at any time.
@@ -395,7 +423,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     @property
     def overall_provider_status(self) -> str:
-        """Compute rolled-up provider health ('ok', 'cached', or 'degraded')."""
+        """Compute rolled-up provider health ('ok', 'cached', 'degraded', or 'unchecked')."""
         statuses = [self.provider_health[r].status for r in self.enabled_stores]
         if any(
             s in {"blocked", "rate_limited", "error", "auth_error", "quota_exceeded"}
@@ -404,7 +432,21 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             return "degraded"
         if any(s == "cached" for s in statuses):
             return "cached"
+        if statuses and all(s == "unchecked" for s in statuses):
+            return "unchecked"
         return "ok"
+
+    def serialize_item(
+        self,
+        item: GroceryItem,
+        discounts: dict[RetailerId, StoreDiscount] | None = None,
+    ) -> dict[str, Any]:
+        """Serialize one item with discounts and live per-store lookup progress."""
+        payload = item.to_dict(self.store_discounts if discounts is None else discounts)
+        searching = [str(s) for s in self._searching_stores.get(item.uid, [])]
+        payload["searching_stores"] = searching
+        payload["pending_lookup"] = bool(searching)
+        return payload
 
     def get_frontend_payload(self) -> dict[str, Any]:
         """Build sanitized state payload for WebSocket subscribers (zero credentials)."""
@@ -424,7 +466,10 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             "external_routing": self.external_routing,
             "overall_provider_status": self.overall_provider_status,
             "provider_health": {str(r): self.provider_health[r].to_dict() for r in ALL_RETAILERS},
-            "items": [item.to_dict(discounts) for item in self.store.items],
+            "pending_lookup_uids": [
+                uid for uid, stores in self._searching_stores.items() if stores
+            ],
+            "items": [self.serialize_item(item, discounts) for item in self.store.items],
             "summary": self.summary.to_dict(),
         }
 
@@ -448,8 +493,13 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             self._rerank(active)
 
         await self.store.async_save()
+        needs_lookup = bool(added or self.postcode != previous_postcode)
+        if needs_lookup:
+            target = list(stores) if self.postcode != previous_postcode else list(added)
+            for item in active:
+                self._searching_stores[item.uid] = list(target)
         self._broadcast_update()
-        if added or self.postcode != previous_postcode:
+        if needs_lookup:
             for item in active:
                 self._schedule_debounced_lookup(item.uid)
 
@@ -467,11 +517,13 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     def _reset_health(self, added: list[RetailerId], removed: list[RetailerId]) -> None:
         for retailer in added:
-            self.provider_health[retailer] = ProviderHealth(
-                retailer=retailer, pricing_scope=_DEFAULT_PRICING_SCOPE[retailer]
-            )
+            self.provider_health[retailer] = self._initial_provider_health(retailer)
         for retailer in removed:
-            self.provider_health[retailer] = ProviderHealth(retailer=retailer, status="disabled")
+            self.provider_health[retailer] = ProviderHealth(
+                retailer=retailer,
+                status="disabled",
+                pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
+            )
 
     @staticmethod
     def _drop_stores(item: GroceryItem, removed: list[RetailerId]) -> None:
@@ -511,7 +563,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 item.pinned[store] = first_id
 
         best, top = rank_candidates(
-            item.name,
+            item.search_query,
             candidates,
             ranking_mode=self.ranking_mode,
             pinned_product_id=first_id,
@@ -574,16 +626,14 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     async def _async_lookup_uids(self, uids: list[str], *, force: bool) -> None:
         async with self._lookup_lock:
-            changed = False
             for uid in uids:
                 item = self.store.get_item(uid)
+                skip_stores = set() if force else self._skip_initial_stores.pop(uid, set())
                 if item is None or item.bought:
+                    self._searching_stores.pop(uid, None)
                     continue
-                await self._async_lookup_item(item, force=force)
-                changed = True
-            if changed:
+                await self._async_lookup_item(item, force=force, skip_stores=skip_stores)
                 await self.store.async_save()
-                self._broadcast_update()
 
     async def _fetch_for_retailer(
         self,
@@ -596,6 +646,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         """Fetch candidates for one retailer with fresh/stale cache and BYO fallback."""
         now_iso = datetime.now(UTC).isoformat()
         postcode = self.postcode
+        byo_mode = self.byo_mode_for(retailer)
 
         if not force:
             cached, is_stale = self.store.get_cache(
@@ -616,7 +667,20 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 )
                 return cached
 
-        byo_mode = self.byo_mode_for(retailer)
+            if byo_mode != BYO_MODE_OVERRIDE:
+                suggested = self.suggestions.get_fresh_candidates(retailer, normalized_query)
+                if suggested is not None:
+                    self.store.set_cache(retailer, postcode, normalized_query, suggested)
+                    self.provider_health[retailer] = ProviderHealth(
+                        retailer=retailer,
+                        status="ok",
+                        last_success_at=now_iso,
+                        last_error=None,
+                        source="direct",
+                        pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
+                    )
+                    return suggested
+
         result: ProviderResult
         if byo_mode == BYO_MODE_OVERRIDE:
             result = await self._build_external_provider(retailer).search(
@@ -668,36 +732,78 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             return [c.as_cached() for c in fallback_cached]
         return []
 
-    async def _async_lookup_item(self, item: GroceryItem, *, force: bool) -> None:
-        """Concurrently fetch and rank candidates across all enabled stores for one item."""
+    async def _async_lookup_item(
+        self,
+        item: GroceryItem,
+        *,
+        force: bool,
+        skip_stores: set[RetailerId] | None = None,
+    ) -> None:
+        """Fetch and rank candidates across enabled stores, broadcasting progressively per store."""
         stores = self.enabled_stores
-        tasks = [
-            self._fetch_for_retailer(store, item.name, item.normalized_query, force=force)
-            for store in stores
-        ]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-
-        for store, outcome in zip(stores, results, strict=True):
-            if isinstance(outcome, BaseException):
-                _LOGGER.warning("Retailer %s lookup raised %s", store, type(outcome).__name__)
-                self.provider_health[store] = ProviderHealth(
-                    retailer=store,
-                    status="error",
-                    last_success_at=self.provider_health[store].last_success_at,
-                    last_error=type(outcome).__name__,
-                    source=self.provider_health[store].source,
-                )
-                candidates = item.candidates.get(store, [])
-            else:
-                candidates = outcome if outcome else item.candidates.get(store, [])
-
-            self._rank_store(item, store, candidates)
+        skipped = set() if force else (skip_stores or set())
+        stores_to_fetch = [store for store in stores if store not in skipped]
 
         # Remove matches from disabled stores
         for r in ALL_RETAILERS:
             if r not in stores:
-                self.provider_health[r] = ProviderHealth(retailer=r, status="disabled")
+                self.provider_health[r] = ProviderHealth(
+                    retailer=r,
+                    status="disabled",
+                    pricing_scope=_DEFAULT_PRICING_SCOPE[r],
+                )
                 item.matches.pop(r, None)
+
+        if not stores_to_fetch:
+            self._searching_stores.pop(item.uid, None)
+            self._broadcast_update()
+            return
+
+        self._searching_stores[item.uid] = list(stores_to_fetch)
+        self._broadcast_update()
+
+        async def _fetch_one(
+            store: RetailerId,
+        ) -> tuple[RetailerId, list[ProductCandidate] | BaseException]:
+            try:
+                found = await self._fetch_for_retailer(
+                    store, item.search_query, item.normalized_query, force=force
+                )
+                return store, found
+            except BaseException as err:
+                return store, err
+
+        tasks = [asyncio.create_task(_fetch_one(store)) for store in stores_to_fetch]
+        try:
+            for finished in asyncio.as_completed(tasks):
+                store, outcome = await finished
+                if isinstance(outcome, BaseException):
+                    _LOGGER.warning("Retailer %s lookup raised %s", store, type(outcome).__name__)
+                    self.provider_health[store] = ProviderHealth(
+                        retailer=store,
+                        status="error",
+                        last_success_at=self.provider_health[store].last_success_at,
+                        last_error=type(outcome).__name__,
+                        source=self.provider_health[store].source,
+                        pricing_scope=self.provider_health[store].pricing_scope,
+                    )
+                    candidates = item.candidates.get(store, [])
+                else:
+                    candidates = outcome if outcome else item.candidates.get(store, [])
+
+                self._rank_store(item, store, candidates)
+
+                remaining = [s for s in self._searching_stores.get(item.uid, []) if s != store]
+                if remaining:
+                    self._searching_stores[item.uid] = remaining
+                else:
+                    self._searching_stores.pop(item.uid, None)
+                self._broadcast_update()
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            self._searching_stores.pop(item.uid, None)
 
     async def async_add_item(
         self,
@@ -706,29 +812,57 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         quantity: int = 1,
         trigger_lookup: bool = True,
         suggestion: tuple[str, str] | None = None,
+        search_query: str | None = None,
     ) -> GroceryItem:
         """Add a new shopping list item and schedule debounced lookup."""
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Item name cannot be empty")
-        norm = normalize_query(clean_name)
+
+        picked_retailer: RetailerId | None = None
+        picked_candidate: ProductCandidate | None = None
+        if suggestion is not None:
+            picked_retailer = RetailerId(suggestion[0])
+            picked_candidate = self.suggestions.offered(picked_retailer, suggestion[1])
+
+        if picked_candidate is not None:
+            effective_search_query = build_cross_store_query(search_query, picked_candidate)
+        else:
+            effective_search_query = (search_query or clean_name).strip() or clean_name
+
+        norm = normalize_query(effective_search_query)
         uid = uuid.uuid4().hex[:12]
 
         pinned_record = self.store.get_pinned(norm)
         item = GroceryItem(
             uid=uid,
             name=clean_name,
+            search_query=effective_search_query,
             normalized_query=norm,
             quantity=max(1, int(quantity)),
             pinned=dict(pinned_record.pinned_ids) if pinned_record else {},
         )
-        if suggestion is not None:
-            self._prefill_from_suggestion(item, RetailerId(suggestion[0]), suggestion[1])
+        skip_stores: set[RetailerId] = set()
+        if (
+            suggestion is not None
+            and picked_retailer is not None
+            and picked_candidate is not None
+            and picked_retailer in self.enabled_stores
+        ):
+            self._prefill_from_suggestion(item, picked_retailer, suggestion[1])
+            skip_stores.add(picked_retailer)
+
+        stores_to_search = [s for s in self.enabled_stores if s not in skip_stores]
+        if trigger_lookup and stores_to_search:
+            self._searching_stores[uid] = list(stores_to_search)
+            if skip_stores:
+                self._skip_initial_stores[uid] = skip_stores
+
         self.store.upsert_item(item)
         await self.store.async_save()
         self._broadcast_update()
 
-        if trigger_lookup:
+        if trigger_lookup and stores_to_search:
             self._schedule_debounced_lookup(uid)
         return item
 
@@ -763,10 +897,12 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             clean_name = name.strip()
             if clean_name and clean_name != item.name:
                 item.name = clean_name
+                item.search_query = clean_name
                 item.normalized_query = normalize_query(clean_name)
                 pinned_record = self.store.get_pinned(item.normalized_query)
                 item.pinned = dict(pinned_record.pinned_ids) if pinned_record else {}
                 item.preferred = {}
+                self._skip_initial_stores.pop(uid, None)
                 name_changed = True
 
         if quantity is not None:
@@ -782,6 +918,9 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             else:
                 item.selected_store = RetailerId(selected_store)
                 item.manual_store_override = True
+
+        if name_changed and not item.bought:
+            self._searching_stores[uid] = list(self.enabled_stores)
 
         await self.store.async_save()
         self._broadcast_update()
@@ -805,6 +944,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         item.bought = bool(bought)
         if item.bought:
             item.bought_at = datetime.now(UTC).isoformat()
+            self._searching_stores.pop(uid, None)
+            self._skip_initial_stores.pop(uid, None)
             if bought_store:
                 item.bought_store = RetailerId(bought_store)
             elif item.selected_store is not None:
@@ -819,6 +960,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     async def async_remove_item(self, uid: str) -> bool:
         """Delete an item from the shopping list."""
+        self._searching_stores.pop(uid, None)
+        self._skip_initial_stores.pop(uid, None)
         removed = self.store.remove_item(uid) is not None
         if removed:
             await self.store.async_save()
@@ -830,6 +973,11 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         retailer = RetailerId(store) if store else None
         removed = self.store.clear_bought(retailer)
         if removed > 0:
+            active_uids = {item.uid for item in self.store.items}
+            for uid in list(self._searching_stores):
+                if uid not in active_uids:
+                    self._searching_stores.pop(uid, None)
+                    self._skip_initial_stores.pop(uid, None)
             await self.store.async_save()
             self._broadcast_update()
         return removed
@@ -923,7 +1071,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             if item.normalized_query == norm:
                 item.pinned.pop(store, None)
                 best, top = rank_candidates(
-                    item.name,
+                    item.search_query,
                     item.candidates.get(store, []),
                     ranking_mode=self.ranking_mode,
                     max_candidates=self.max_candidates,
@@ -950,4 +1098,9 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         if not uids:
             self._broadcast_update()
             return
+        for item_uid in uids:
+            item = self.store.get_item(item_uid)
+            if item is not None and not item.bought:
+                self._searching_stores[item_uid] = list(self.enabled_stores)
+        self._broadcast_update()
         await self._async_lookup_uids(uids, force=force)

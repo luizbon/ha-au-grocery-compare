@@ -172,3 +172,37 @@ async def test_storage_cache_fresh_stale_expired_and_lru_eviction(hass: HomeAssi
         RetailerId.WOOLWORTHS, "2000", "q1", ttl_hours=12, stale_days=7, now=now
     )
     assert q1_cands is not None
+
+
+async def test_storage_search_query_backwards_compatible_and_persisted(
+    hass: HomeAssistant,
+) -> None:
+    """Legacy stored items without search_query default to name; custom search_query persists."""
+    legacy = GroceryItem.from_dict(
+        {
+            "uid": "legacy1",
+            "name": "Full Cream Milk 2L",
+            "normalized_query": "full cream milk 2l",
+        }
+    )
+    assert legacy.search_query == "Full Cream Milk 2L"
+
+    store = GroceryStore(hass, "entry_search_query")
+    await store.async_load()
+    store.upsert_item(
+        GroceryItem(
+            uid="sq1",
+            name="Farmdale Full Cream Milk 2L",
+            search_query="Full Cream Milk 2L",
+            normalized_query="full cream milk 2l",
+        )
+    )
+    await store.async_save()
+
+    reloaded = GroceryStore(hass, "entry_search_query")
+    await reloaded.async_load()
+    item = reloaded.get_item("sq1")
+    assert item is not None
+    assert item.name == "Farmdale Full Cream Milk 2L"
+    assert item.search_query == "Full Cream Milk 2L"
+    assert item.normalized_query == "full cream milk 2l"
