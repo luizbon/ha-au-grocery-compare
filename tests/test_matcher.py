@@ -5,10 +5,12 @@ from __future__ import annotations
 import pytest
 
 from custom_components.au_grocery_compare.matcher import (
+    build_cross_store_query,
     normalize_query,
     normalize_unit_price,
     parse_pack_size,
     rank_candidates,
+    rank_suggestions,
 )
 from custom_components.au_grocery_compare.models import ProductCandidate, RetailerId
 
@@ -209,3 +211,275 @@ def test_rank_candidates_honors_pinned_live_and_snapshot_fallback() -> None:
     assert best_snap.product_id == "BRAND"
     assert best_snap.source == "cache"
     assert ranked_snap[0].product_id == "BRAND"
+
+
+@pytest.mark.parametrize(
+    ("typed", "retailer", "name", "brand", "pack_size", "expected"),
+    [
+        (
+            "milk",
+            RetailerId.ALDI,
+            "Farmdale Full Cream Milk 2L",
+            "Farmdale",
+            "2 l",
+            "Full Cream Milk 2L",
+        ),
+        (
+            "eggs",
+            RetailerId.COLES,
+            "Coles Free Range Eggs 12 Pack 700g",
+            "Coles",
+            "700g",
+            "Free Range Eggs 700g",
+        ),
+        (
+            "bread",
+            RetailerId.ALDI,
+            "Bakers Life White Sandwich Sliced Bread 650g",
+            "Bakers Life",
+            "650 g",
+            "White Sandwich Sliced Bread 650g",
+        ),
+        (
+            "vegemite",
+            RetailerId.COLES,
+            "Vegemite Yeast Extract 380g",
+            "Vegemite",
+            "380g",
+            "Vegemite Yeast Extract 380g",
+        ),
+        (
+            "a2 milk",
+            RetailerId.COLES,
+            "a2 Milk Full Cream Milk 2L",
+            "a2 Milk",
+            "2L",
+            "a2 Milk Full Cream Milk 2L",
+        ),
+        (
+            None,
+            RetailerId.ALDI,
+            "Farmdale Full Cream Milk",
+            "Farmdale",
+            "2 l",
+            "Full Cream Milk 2L",
+        ),
+    ],
+)
+def test_build_cross_store_query_strips_private_labels_and_keeps_requested_brands(
+    typed: str | None,
+    retailer: RetailerId,
+    name: str,
+    brand: str,
+    pack_size: str,
+    expected: str,
+) -> None:
+    """Private-label brands and redundant count qualifiers are stripped while keeping pack sizes."""
+    cand = _candidate(retailer=retailer, name=name, brand=brand, pack_size_text=pack_size)
+    assert build_cross_store_query(typed, cand) == expected
+
+
+def test_rank_suggestions_never_compares_incompatible_units_egg_nog_vs_eggs() -> None:
+    """Egg Nog ($5.89/L) must not outrank real Eggs ($7.10+/kg) on 'egg'."""
+    candidates = [
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="egg-cage",
+            name="Lodge Farms Cage Eggs 700g",
+            brand="Lodge Farms",
+            pack_size_text="700g",
+            price_aud=5.00,
+            unit_price_aud=7.10,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="eggnog",
+            name="Pauls Egg Nog 1L",
+            brand="Pauls",
+            pack_size_text="1L",
+            price_aud=5.89,
+            unit_price_aud=5.89,
+            unit_measure="L",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="egg-fr",
+            name="Lodge Farms Free Range Eggs 700g",
+            brand="Lodge Farms",
+            pack_size_text="700g",
+            price_aud=6.19,
+            unit_price_aud=8.80,
+            unit_measure="kg",
+        ),
+    ]
+    ranked = rank_suggestions("egg", candidates, "unit_price", limit=3)
+    assert [c.product_id for c in ranked[:2]] == ["egg-cage", "egg-fr"]
+    assert ranked[-1].product_id == "eggnog"
+
+
+def test_rank_suggestions_preserves_relevance_full_cream_beats_cheap_soy_milk() -> None:
+    """Native search relevance prevents a lower-ranked cheap soy milk from jumping to #1."""
+    candidates = [
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="fc2l",
+            name="Farmdale Full Cream Milk 2L",
+            brand="Farmdale",
+            pack_size_text="2L",
+            price_aud=3.39,
+            unit_price_aud=1.70,
+            unit_measure="L",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="lt2l",
+            name="Farmdale Light Milk 2L",
+            brand="Farmdale",
+            pack_size_text="2L",
+            price_aud=3.39,
+            unit_price_aud=1.70,
+            unit_measure="L",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="choc",
+            name="Choceur Milk Chocolate 168g",
+            brand="Choceur",
+            pack_size_text="168g",
+            price_aud=3.49,
+            unit_price_aud=20.80,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="frother",
+            name="Expressi Milk Frother",
+            brand="Expressi",
+            pack_size_text="",
+            price_aud=31.99,
+            unit_price_aud=None,
+            unit_measure=None,
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="soy",
+            name="Inner Goodness Regular Soy Milk 1L",
+            brand="Inner Goodness",
+            pack_size_text="1L",
+            price_aud=1.59,
+            unit_price_aud=1.59,
+            unit_measure="L",
+        ),
+    ]
+    ranked = rank_suggestions("milk", candidates, "unit_price", limit=5)
+    assert ranked[0].product_id == "fc2l"
+    assert ranked[-1].product_id in {"choc", "frother"}
+
+
+def test_rank_suggestions_interleaves_stores_and_demotes_bread_and_butter_pickles() -> None:
+    """Bread suggestions balance ALDI & Coles evenly and rank loaves ahead of pickles."""
+    aldi_items = [
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="a-pickles",
+            name="Deli Originals Bread & Butter Pickles 500g",
+            brand="Deli Originals",
+            pack_size_text="500g",
+            price_aud=2.49,
+            unit_price_aud=4.98,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="a-white",
+            name="Bakers Life White Sandwich Sliced Bread 650g",
+            brand="Bakers Life",
+            pack_size_text="650g",
+            price_aud=2.39,
+            unit_price_aud=3.70,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="a-multi",
+            name="Bakers Life Multigrain Sandwich Sliced Bread 650g",
+            brand="Bakers Life",
+            pack_size_text="650g",
+            price_aud=2.79,
+            unit_price_aud=4.30,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="a-whole",
+            name="Bakers Life Wholemeal Sandwich Sliced Bread 650g",
+            brand="Bakers Life",
+            pack_size_text="650g",
+            price_aud=2.79,
+            unit_price_aud=4.30,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.ALDI,
+            product_id="a-toast",
+            name="Bakers Life White Toast Sliced Bread 650g",
+            brand="Bakers Life",
+            pack_size_text="650g",
+            price_aud=2.79,
+            unit_price_aud=4.30,
+            unit_measure="kg",
+        ),
+    ]
+    coles_items = [
+        _candidate(
+            retailer=RetailerId.COLES,
+            product_id="c-vienna",
+            name="Coles Stone Baked By Laurent White Sourdough Vienna 1 Each",
+            brand="Coles",
+            pack_size_text="1 Each",
+            price_aud=4.50,
+            unit_price_aud=4.50,
+            unit_measure="ea",
+        ),
+        _candidate(
+            retailer=RetailerId.COLES,
+            product_id="c-white",
+            name="Coles White Sandwich Bread 700g",
+            brand="Coles",
+            pack_size_text="700g",
+            price_aud=2.70,
+            unit_price_aud=3.86,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.COLES,
+            product_id="c-multi",
+            name="Coles Multigrain Bread 700g",
+            brand="Coles",
+            pack_size_text="700g",
+            price_aud=2.90,
+            unit_price_aud=4.14,
+            unit_measure="kg",
+        ),
+        _candidate(
+            retailer=RetailerId.COLES,
+            product_id="c-scroll",
+            name="Coles Bakery Cheesy Vegemite Scrolls 4 Pack",
+            brand="Coles Bakery",
+            pack_size_text="4 Pack",
+            price_aud=5.50,
+            unit_price_aud=1.38,
+            unit_measure="ea",
+        ),
+    ]
+    ranked = rank_suggestions("bread", aldi_items + coles_items, "unit_price", limit=8)
+    aldi_ranked = [c for c in ranked if c.retailer == RetailerId.ALDI]
+    coles_ranked = [c for c in ranked if c.retailer == RetailerId.COLES]
+    assert len(aldi_ranked) == 4
+    assert len(coles_ranked) == 4
+    # Real sliced bread beats Bread & Butter Pickles at ALDI
+    assert aldi_ranked[0].product_id == "a-white"
+    assert "a-pickles" not in [c.product_id for c in aldi_ranked[:3]]
+    # Incompatible $1.38/ea scroll does NOT outrank Coles real bread ($3.86/kg)
+    assert coles_ranked[0].product_id == "c-white"

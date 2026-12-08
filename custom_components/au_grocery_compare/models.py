@@ -234,6 +234,7 @@ class GroceryItem:
     uid: str
     name: str
     normalized_query: str
+    search_query: str = ""
     quantity: int = 1
     bought: bool = False
     bought_at: str | None = None
@@ -245,6 +246,10 @@ class GroceryItem:
     preferred: dict[RetailerId, str] = field(default_factory=dict)
     selected_store: RetailerId | None = None
     manual_store_override: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.search_query:
+            self.search_query = self.name
 
     def to_dict(self, discounts: dict[RetailerId, StoreDiscount] | None = None) -> dict[str, Any]:
         """Serialize item to JSON-safe dictionary."""
@@ -260,6 +265,7 @@ class GroceryItem:
         return {
             "uid": self.uid,
             "name": self.name,
+            "search_query": self.search_query or self.name,
             "normalized_query": self.normalized_query,
             "quantity": int(self.quantity),
             "bought": bool(self.bought),
@@ -283,6 +289,7 @@ class GroceryItem:
         return cls(
             uid=str(data["uid"]),
             name=str(data["name"]),
+            search_query=str(data.get("search_query") or data["name"]),
             normalized_query=str(data["normalized_query"]),
             quantity=max(1, int(data.get("quantity", 1))),
             bought=bool(data.get("bought", False)),

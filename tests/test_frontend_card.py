@@ -261,7 +261,7 @@ card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
 // 5. Apify provider health badge & version check
-assert.equal(mod.CARD_VERSION, "0.3.0", "CARD_VERSION must be bumped to 0.3.0");
+assert.equal(mod.CARD_VERSION, "0.3.1", "CARD_VERSION must be bumped to 0.3.1");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
@@ -556,7 +556,7 @@ assert.ok(row.fire("pointerdown").prevented, "tap keeps the input focused");
 row.fire("click");
 await sleep(5);
 assert.deepEqual(ui.sent.at(-1), { type: "au_grocery_compare/add_item", name: "Coles <Milk> 2L",
-  quantity: 1, suggestion: { retailer: "coles", product_id: "c1" } });
+  quantity: 1, suggestion: { retailer: "coles", product_id: "c1" }, search_query: "milk" });
 assert.equal(ui.$("#quick-add-input").value, "");
 assert.equal(ui.$("[data-suggest-index]"), null);
 
@@ -588,4 +588,199 @@ assert.equal(ui.sent.length, count + 1);
 
 ui.card.disconnectedCallback();
 assert.ok(!ui.documentListeners.has("pointerdown"));
+""")
+
+
+def test_typeahead_keyboard_nav_raw_add_option_stale_clear_and_woolies_hint() -> None:
+    """ArrowDown/ArrowUp/Enter navigate suggestions + raw Add row; stale rows clear while searching."""
+    _run_card_scenario("""
+const pending = [];
+const ui = await mountCard(CARD, {
+  send: (msg) => msg.type.endsWith("search_suggestions")
+    ? new Promise((resolve) => pending.push({ msg, resolve }))
+    : {},
+});
+
+ui.type("milk");
+await sleep(500);
+assert.equal(pending.length, 1);
+assert.ok(ui.html().includes("Searching ALDI &amp; Coles"), "loading status names native stores");
+assert.ok(ui.html().includes('Add "milk" (compare all stores)'), "raw add row shown while searching");
+
+pending[0].resolve({
+  suggestions: [
+    { retailer: "aldi", product_id: "a1", name: "Farmdale Full Cream Milk 2L", price_aud: 3.39, effective_price_aud: 3.39 },
+    { retailer: "coles", product_id: "c1", name: "Coles Full Cream Milk 2L", price_aud: 3.40, effective_price_aud: 3.40 },
+  ],
+  unavailable: [],
+});
+await sleep(5);
+const openHtml = ui.html();
+assert.ok(openHtml.includes("Woolworths compares after adding"), "subtle Woolworths footer note");
+
+// Typing a new query clears stale milk rows while searching for eggs.
+ui.type("eggs");
+await sleep(500);
+assert.ok(!ui.html().includes("Farmdale Full Cream Milk 2L"), "stale rows cleared during new search");
+pending[1].resolve({
+  suggestions: [
+    { retailer: "aldi", product_id: "a-egg", name: "Lodge Farms Free Range Eggs 700g", price_aud: 6.19, effective_price_aud: 6.19 },
+    { retailer: "coles", product_id: "c-egg", name: "Coles Free Range Eggs 12 Pack 700g", price_aud: 6.70, effective_price_aud: 6.70 },
+  ],
+  unavailable: [],
+});
+await sleep(5);
+
+// ArrowDown -> index 0 (ALDI), ArrowDown -> index 1 (Coles), ArrowUp -> index 0 (ALDI), Enter picks ALDI.
+const input = ui.$("#quick-add-input");
+assert.ok(input.fire("keydown", { key: "ArrowDown" }).prevented);
+assert.ok(ui.html().includes('data-suggest-index="0" aria-selected="true"'));
+assert.ok(input.fire("keydown", { key: "ArrowDown" }).prevented);
+assert.ok(ui.html().includes('data-suggest-index="1" aria-selected="true"'));
+assert.ok(input.fire("keydown", { key: "ArrowUp" }).prevented);
+assert.ok(ui.html().includes('data-suggest-index="0" aria-selected="true"'));
+assert.ok(input.fire("keydown", { key: "Enter" }).prevented);
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), {
+  type: "au_grocery_compare/add_item",
+  name: "Lodge Farms Free Range Eggs 700g",
+  quantity: 1,
+  suggestion: { retailer: "aldi", product_id: "a-egg" },
+  search_query: "eggs",
+});
+
+// ArrowUp from -1 wraps to the explicit "+ Add <text> (compare all stores)" row, and Enter adds free text.
+ui.type("bread");
+await sleep(500);
+pending[2].resolve({
+  suggestions: [
+    { retailer: "aldi", product_id: "a-br", name: "Bakers Life White Bread 650g", price_aud: 2.39, effective_price_aud: 2.39 },
+  ],
+  unavailable: [],
+});
+await sleep(5);
+const input2 = ui.$("#quick-add-input");
+assert.ok(input2.fire("keydown", { key: "ArrowUp" }).prevented);
+assert.ok(ui.html().includes('data-suggest-add-raw="true" aria-selected="true"'));
+assert.ok(input2.fire("keydown", { key: "Enter" }).prevented);
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), {
+  type: "au_grocery_compare/add_item",
+  name: "bread",
+  quantity: 1,
+});
+""")
+
+
+def test_shop_compare_hints_live_checking_honest_states_and_multistore_swap_tabs() -> None:
+    """Shop shows comparison hints & Checking state; Compare shows honest causes; Swap sheet switches stores."""
+    _run_card_scenario("""
+const ui = await mountCard(CARD);
+
+// 1. Honest startup 'Ready' pill when unchecked (not green Live).
+ui.push({
+  ...basePayload(),
+  overall_provider_status: "unchecked",
+  provider_health: {
+    woolworths: { retailer: "woolworths", status: "unchecked", source: "apify" },
+    coles: { retailer: "coles", status: "unchecked", source: "direct" },
+    aldi: { retailer: "aldi", status: "unchecked", source: "direct" },
+  },
+  items: [
+    {
+      uid: "checking1",
+      name: "oat milk",
+      search_query: "oat milk",
+      normalized_query: "oat milk",
+      quantity: 1,
+      bought: false,
+      selected_store: null,
+      matches: {},
+      candidates: {},
+      pinned: {},
+      searching_stores: ["aldi", "coles", "woolworths"],
+      pending_lookup: true,
+    },
+  ],
+  summary: { total_active_items: 1, unmatched_count: 1, store_totals_aud: {}, store_matched_counts: {} },
+});
+let html = ui.html();
+assert.ok(html.includes("pill-unchecked"), "unchecked status uses neutral pill");
+assert.ok(html.includes(">Ready<"), "unchecked status renders Ready instead of Live");
+assert.ok(html.includes("Checking ALDI, Coles, Woolworths"), "in-flight item shows checking stores");
+assert.ok(!html.includes("No live match yet"), "no premature No live match yet while searching");
+
+// 2. Partial + matched item on Shop shows compact comparison hint, and Compare shows honest missing states.
+ui.push({
+  ...basePayload(),
+  overall_provider_status: "degraded",
+  provider_health: {
+    woolworths: { retailer: "woolworths", status: "blocked", source: "direct", last_error: "HTTP 403 Forbidden" },
+    coles: { retailer: "coles", status: "rate_limited", source: "direct", last_error: "HTTP 429" },
+    aldi: { retailer: "aldi", status: "ok", source: "direct" },
+  },
+  items: [
+    {
+      uid: "m1",
+      name: "Farmdale Full Cream Milk 2L",
+      search_query: "Full Cream Milk 2L",
+      normalized_query: "full cream milk 2l",
+      quantity: 1,
+      bought: false,
+      selected_store: "aldi",
+      matches: {
+        aldi: { retailer: "aldi", product_id: "a1", name: "Farmdale Full Cream Milk 2L", pack_size_text: "2L", price_aud: 3.39, effective_price_aud: 3.39, unit_price_display: "$1.70 / L", in_stock: true, source: "direct" },
+        coles: { retailer: "coles", product_id: "c1", name: "Coles Full Cream Milk 2L", pack_size_text: "2L", price_aud: 3.40, effective_price_aud: 3.40, unit_price_display: "$1.70 / L", in_stock: true, source: "direct" },
+      },
+      candidates: {
+        aldi: [{ retailer: "aldi", product_id: "a1", name: "Farmdale Full Cream Milk 2L", pack_size_text: "2L", price_aud: 3.39, effective_price_aud: 3.39, unit_price_display: "$1.70 / L", in_stock: true }],
+        coles: [{ retailer: "coles", product_id: "c1", name: "Coles Full Cream Milk 2L", pack_size_text: "2L", price_aud: 3.40, effective_price_aud: 3.40, unit_price_display: "$1.70 / L", in_stock: true }],
+      },
+      pinned: {},
+      searching_stores: [],
+      pending_lookup: false,
+    },
+    {
+      uid: "m2",
+      name: "specialty tofu",
+      search_query: "specialty tofu",
+      normalized_query: "specialty tofu",
+      quantity: 1,
+      bought: false,
+      selected_store: null,
+      matches: {},
+      candidates: {},
+      pinned: {},
+      searching_stores: [],
+      pending_lookup: false,
+    },
+  ],
+  summary: { total_active_items: 2, unmatched_count: 1, split_total_aud: 3.39, store_totals_aud: { aldi: 3.39, coles: 3.40 }, store_matched_counts: { aldi: 1, coles: 1, woolworths: 0 } },
+});
+
+// Shop tab shows compact comparison hint right on the item row!
+html = ui.html();
+assert.ok(html.includes("2/3 stores · Coles $3.40 (+$0.01)"), "Shop row shows runner-up comparison hint");
+
+// Switch to Compare tab and verify distinct honest missing labels (no generic 'Not listed online').
+ui.card._activeTab = "compare";
+ui.card._render();
+const compareHtml = ui.html();
+assert.ok(!compareHtml.includes("Not listed online"), "never uses generic Not listed online");
+assert.ok(compareHtml.includes("Blocked (configure Apify/REST)"), "blocked store shows honest blocked message");
+assert.ok(compareHtml.includes("Temporarily rate-limited"), "rate-limited store shows honest rate-limited message");
+assert.ok(compareHtml.includes("No match found"), "checked store with 0 matches shows No match found");
+
+// Open Swap & Pin sheet on m1 (ALDI), verify multi-store tabs + clean search_query note, and switch to Coles & Woolies!
+ui.card._swapSheet = { uid: "m1", retailer: "aldi" };
+ui.card._render();
+assert.ok(ui.html().includes("Comparing stores for: <strong>Full Cream Milk 2L</strong>"));
+const tabs = ui.$$("[data-swap-store]");
+assert.equal(tabs.length, 3, "Swap sheet renders tabs for all 3 enabled stores");
+const colesTab = tabs.find((t) => t.dataset.swapStore === "coles");
+colesTab.fire("click");
+assert.ok(ui.html().includes("Coles Full Cream Milk 2L"), "switching tab loads Coles candidates");
+const wowTab = ui.$$("[data-swap-store]").find((t) => t.dataset.swapStore === "woolworths");
+wowTab.fire("click");
+assert.ok(ui.html().includes("HTTP 403 Forbidden"), "switching to blocked Woolworths tab surfaces real error");
 """)

@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.3.0";
+const CARD_VERSION = "0.3.1";
 
 const SUGGEST_MIN_CHARS = 3;
 const SUGGEST_DEBOUNCE_MS = 450;
@@ -178,6 +178,9 @@ function statusPillMeta(status) {
   if (status === "cached") {
     return { label: "Cached", cls: "pill-cached" };
   }
+  if (status === "unchecked") {
+    return { label: "Ready", cls: "pill-unchecked" };
+  }
   return { label: "Live", cls: "pill-ok" };
 }
 
@@ -199,9 +202,10 @@ class AuGroceryCompareCard extends HTMLElement {
     this._errorMessage = "";
     this._draftName = "";
     this._options = null; // draft of the Store Options sheet while it is open
-    this._suggest = null; // { loading, items, unavailable } while the dropdown is open
+    this._suggest = null; // { loading, query, items, unavailable } while the dropdown is open
     this._suggestTimer = null;
     this._suggestSeq = 0;
+    this._suggestActiveIndex = -1;
     this._onOutsidePointer = (event) => {
       if (!this._suggest) return;
       const wrap = this.shadowRoot.querySelector("#quick-add-wrap");
@@ -298,7 +302,7 @@ class AuGroceryCompareCard extends HTMLElement {
     await this._addItem({ name });
   }
 
-  async _addItem({ name, suggestion }) {
+  async _addItem({ name, suggestion, search_query }) {
     const input = this.shadowRoot.querySelector("#quick-add-input");
     this._draftName = "";
     if (input) input.value = "";
@@ -307,11 +311,13 @@ class AuGroceryCompareCard extends HTMLElement {
       name,
       quantity: 1,
       ...(suggestion ? { suggestion } : {}),
+      ...(search_query ? { search_query } : {}),
     });
   }
 
   _onQuickAddInput(value) {
     this._draftName = value;
+    this._suggestActiveIndex = -1;
     clearTimeout(this._suggestTimer);
     this._suggestSeq += 1; // anything still in flight is now stale
     const query = value.trim();
@@ -325,7 +331,8 @@ class AuGroceryCompareCard extends HTMLElement {
   async _fetchSuggestions(query) {
     if (!this._hass?.connection) return;
     const seq = this._suggestSeq;
-    this._suggest = { loading: true, items: this._suggest?.items || [], unavailable: [] };
+    this._suggestActiveIndex = -1;
+    this._suggest = { loading: true, query, items: [], unavailable: [] };
     this._paintSuggestions();
     let result = null;
     try {
@@ -337,8 +344,10 @@ class AuGroceryCompareCard extends HTMLElement {
       // Typeahead is optional; the typed text can still be added.
     }
     if (seq !== this._suggestSeq) return;
+    this._suggestActiveIndex = -1;
     this._suggest = {
       loading: false,
+      query,
       items: result?.suggestions || [],
       unavailable: result?.unavailable || [],
       failed: !result,
@@ -349,23 +358,36 @@ class AuGroceryCompareCard extends HTMLElement {
   _dismissSuggestions() {
     clearTimeout(this._suggestTimer);
     this._suggestSeq += 1;
+    this._suggestActiveIndex = -1;
     if (!this._suggest) return;
     this._suggest = null;
     this._paintSuggestions();
   }
 
+  _suggestOptionCount() {
+    if (!this._suggest) return 0;
+    const rawText = (this._draftName || this._suggest.query || "").trim();
+    return this._suggest.items.length + (rawText ? 1 : 0);
+  }
+
   _pickSuggestion(index) {
     const picked = this._suggest?.items[index];
     if (!picked) return;
+    const typedQuery = (this._draftName || this._suggest?.query || "").trim();
     this._addItem({
       name: picked.name,
       suggestion: { retailer: picked.retailer, product_id: picked.product_id },
+      ...(typedQuery ? { search_query: typedQuery } : {}),
     });
   }
 
   _renderSuggestions() {
     const suggest = this._suggest;
     if (!suggest) return "";
+    const enabled = this._state?.enabled_stores || ALL_STORE_IDS;
+    const nativeStores = ["aldi", "coles"].filter((id) => enabled.includes(id));
+    const hasWoolworths = enabled.includes("woolworths");
+
     const rows = suggest.items.map((item, index) => {
       const meta = STORE_META[item.retailer] || { short: item.retailer, accent: "#666" };
       const price = item.effective_price_aud ?? item.price_aud;
@@ -376,8 +398,9 @@ class AuGroceryCompareCard extends HTMLElement {
         : `<span class="suggest-img"></span>`;
       const detail = [meta.short, item.pack_size_text, item.unit_price_display]
         .filter(Boolean).map(escapeHtml).join(" · ");
+      const isActive = index === this._suggestActiveIndex;
       return `
-        <button type="button" class="suggest-row" data-suggest-index="${index}">
+        <button type="button" class="suggest-row ${isActive ? "suggest-active" : ""}" data-suggest-index="${index}" aria-selected="${isActive}">
           <span class="suggest-thumb">${thumb}<span class="store-dot" style="background:${meta.accent}"></span></span>
           <span class="suggest-info">
             <span class="suggest-name">${escapeHtml(item.name)}</span>
@@ -390,19 +413,39 @@ class AuGroceryCompareCard extends HTMLElement {
         </button>`;
     }).join("");
 
+    const rawText = (this._draftName || suggest.query || "").trim();
+    const rawActive = this._suggestActiveIndex === suggest.items.length;
+    const rawRow = rawText
+      ? `
+        <button type="button" class="suggest-row suggest-raw ${rawActive ? "suggest-active" : ""}" data-suggest-add-raw="true" aria-selected="${rawActive}">
+          <span class="suggest-raw-plus">+</span>
+          <span class="suggest-info">
+            <span class="suggest-name">Add "${escapeHtml(rawText)}" (compare all stores)</span>
+            <span class="suggest-detail">Searches all enabled supermarkets using your text</span>
+          </span>
+        </button>`
+      : "";
+
     let status = "";
     if (suggest.loading) {
-      status = "Searching…";
+      const nativeLabel = nativeStores.length
+        ? nativeStores.map((id) => STORE_META[id]?.label || id).join(" & ")
+        : "stores";
+      status = `Searching ${nativeLabel}…`;
     } else if (suggest.failed) {
       status = "Suggestions unavailable. Press Add to use your text.";
     } else {
       const down = suggest.unavailable.map((id) => STORE_META[id]?.label || id).join(" and ");
+      const scopeHint = nativeStores.length && hasWoolworths
+        ? `Instant suggestions from ${nativeStores.map((id) => STORE_META[id]?.label || id).join(" & ")} · Woolworths compares after adding.`
+        : "";
       status = [
-        suggest.items.length ? "" : "No suggestions. Press Add to use your text.",
+        suggest.items.length ? "" : "No instant suggestions — add above to compare all stores.",
         down ? `${down} unavailable right now.` : "",
+        scopeHint,
       ].filter(Boolean).join(" ");
     }
-    return `<div class="suggest-list">${rows}${
+    return `<div class="suggest-list" role="listbox">${rows}${rawRow}${
       status ? `<div class="suggest-status" role="status">${escapeHtml(status)}</div>` : ""
     }</div>`;
   }
@@ -419,6 +462,11 @@ class AuGroceryCompareCard extends HTMLElement {
       // Keep focus (and the mobile keyboard) on the input while tapping a row.
       row.addEventListener("pointerdown", (e) => e.preventDefault());
       row.addEventListener("click", () => this._pickSuggestion(Number(row.dataset.suggestIndex)));
+    }
+    const rawBtn = box.querySelector("[data-suggest-add-raw]");
+    if (rawBtn) {
+      rawBtn.addEventListener("pointerdown", (e) => e.preventDefault());
+      rawBtn.addEventListener("click", () => this._handleAddItem());
     }
   }
 
@@ -675,7 +723,31 @@ class AuGroceryCompareCard extends HTMLElement {
     if (input) {
       input.addEventListener("input", (e) => this._onQuickAddInput(e.target.value));
       input.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") this._dismissSuggestions();
+        if (e.key === "Escape") {
+          this._dismissSuggestions();
+        } else if (e.key === "ArrowDown" && this._suggest) {
+          const total = this._suggestOptionCount();
+          if (total > 0) {
+            e.preventDefault();
+            this._suggestActiveIndex = (this._suggestActiveIndex + 1) % total;
+            this._paintSuggestions();
+          }
+        } else if (e.key === "ArrowUp" && this._suggest) {
+          const total = this._suggestOptionCount();
+          if (total > 0) {
+            e.preventDefault();
+            this._suggestActiveIndex =
+              this._suggestActiveIndex <= 0 ? total - 1 : this._suggestActiveIndex - 1;
+            this._paintSuggestions();
+          }
+        } else if (e.key === "Enter" && this._suggest && this._suggestActiveIndex >= 0) {
+          e.preventDefault();
+          if (this._suggestActiveIndex < this._suggest.items.length) {
+            this._pickSuggestion(this._suggestActiveIndex);
+          } else {
+            this._handleAddItem();
+          }
+        }
       });
     }
 
@@ -773,6 +845,17 @@ class AuGroceryCompareCard extends HTMLElement {
         this._swapSheet = {
           uid: btn.dataset.openSwapUid,
           retailer: btn.dataset.openSwapRetailer,
+        };
+        this._render();
+      });
+    }
+
+    for (const btn of root.querySelectorAll("[data-swap-store]")) {
+      btn.addEventListener("click", () => {
+        if (!this._swapSheet) return;
+        this._swapSheet = {
+          uid: this._swapSheet.uid,
+          retailer: btn.dataset.swapStore,
         };
         this._render();
       });
@@ -1032,7 +1115,7 @@ class AuGroceryCompareCard extends HTMLElement {
     const bought = filtered.filter((i) => i.bought);
 
     const remainingHtml = remaining.length
-      ? remaining.map((item) => this._renderShopRow(item, false, enabled, tripRates)).join("")
+      ? remaining.map((item) => this._renderShopRow(item, false, enabled, tripRates, state)).join("")
       : `<div class="empty-state">${
           items.length === 0
             ? "Add your first grocery item above to compare Woolworths, Coles, and ALDI prices."
@@ -1053,7 +1136,7 @@ class AuGroceryCompareCard extends HTMLElement {
           ${
             this._boughtExpanded
               ? `<div class="in-basket-list">${bought
-                  .map((item) => this._renderShopRow(item, true, enabled, tripRates))
+                  .map((item) => this._renderShopRow(item, true, enabled, tripRates, state))
                   .join("")}</div>`
               : ""
           }
@@ -1077,7 +1160,74 @@ class AuGroceryCompareCard extends HTMLElement {
     `;
   }
 
-  _renderShopRow(item, isBought, enabled, tripRates) {
+  _formatStoreNames(storeIds) {
+    return storeIds.map((id) => STORE_META[id]?.label || id).join(", ");
+  }
+
+  _missingStoreStatus(item, storeId, state) {
+    const meta = STORE_META[storeId] || { label: storeId, short: storeId };
+    if ((item.searching_stores || []).includes(storeId)) {
+      return {
+        label: "Checking…",
+        cls: "missing-checking",
+        detail: `Checking ${meta.label} now…`,
+      };
+    }
+    const health = state?.provider_health?.[storeId];
+    if (health?.status === "blocked") {
+      return {
+        label: "Blocked (configure Apify/REST)",
+        cls: "missing-blocked",
+        detail:
+          health.last_error ||
+          `${meta.label} blocked direct lookup — configure Apify or Custom REST in Options Flow.`,
+      };
+    }
+    if (health?.status === "rate_limited") {
+      return {
+        label: "Temporarily rate-limited",
+        cls: "missing-warn",
+        detail:
+          health.last_error ||
+          `${meta.label} is temporarily rate-limited — try refreshing shortly.`,
+      };
+    }
+    if (health?.status === "auth_error") {
+      return {
+        label: "Provider auth error",
+        cls: "missing-blocked",
+        detail: health.last_error || "Check your Apify or Custom REST token in Options Flow.",
+      };
+    }
+    if (health?.status === "quota_exceeded") {
+      return {
+        label: "Provider quota reached",
+        cls: "missing-blocked",
+        detail: health.last_error || "Provider credit limit reached.",
+      };
+    }
+    if (health?.status === "error") {
+      return {
+        label: "Lookup error",
+        cls: "missing-warn",
+        detail: health.last_error || "Temporary lookup error — try refreshing.",
+      };
+    }
+    if (health?.status === "unchecked") {
+      return {
+        label: "Not checked yet",
+        cls: "missing-muted",
+        detail: `Tap refresh to check ${meta.label}.`,
+      };
+    }
+    return {
+      label: "No match found",
+      cls: "missing-muted",
+      detail: `No matching products found at ${meta.label} for "${item.search_query || item.name}".`,
+    };
+  }
+
+  _renderShopRow(item, isBought, enabled, tripRates, state) {
     const store = itemEffectiveStore(item);
     const meta = store ? STORE_META[store] : null;
     const cand = store && item.matches ? item.matches[store] : null;
@@ -1088,6 +1238,78 @@ class AuGroceryCompareCard extends HTMLElement {
     const special = getSpecialLabel(cand);
     const isPinned = store && item.pinned && item.pinned[store];
     const swapStore = store || enabled[0] || "woolworths";
+    const searching = !isBought
+      ? (item.searching_stores || []).filter((s) => enabled.includes(s))
+      : [];
+    const isChecking = searching.length > 0;
+
+    let subText = "";
+    if (cand) {
+      const sameTitle =
+        cand.name.trim().toLowerCase() === String(item.name || "").trim().toLowerCase();
+      const parts = sameTitle
+        ? [
+            cand.pack_size_text &&
+            !String(item.name || "")
+              .toLowerCase()
+              .includes(cand.pack_size_text.toLowerCase())
+              ? cand.pack_size_text
+              : "",
+            unitText,
+            cand.source === "cache" ? "Cached" : "",
+          ]
+        : [cand.name, unitText, cand.source === "cache" ? "Cached" : ""];
+      subText = parts.filter(Boolean).map(escapeHtml).join(" · ");
+    } else if (isChecking) {
+      subText = `Checking ${escapeHtml(this._formatStoreNames(searching))}…`;
+    } else {
+      const allBlocked =
+        enabled.length > 0 &&
+        enabled.every((sid) => state?.provider_health?.[sid]?.status === "blocked");
+      subText = allBlocked
+        ? "Enabled stores blocked — tap status or refresh"
+        : "No match found — tap swap or refresh";
+    }
+
+    let compareHintHtml = "";
+    if (!isBought && cand && (enabled.length > 1 || isChecking)) {
+      const matchedCount = enabled.filter((sid) => Boolean(item.matches?.[sid])).length;
+      let hintText = "";
+      if (isChecking) {
+        hintText = `${matchedCount}/${enabled.length} stores · Checking ${this._formatStoreNames(searching)}…`;
+      } else {
+        const runner = computeRunnerUpDelta(item, store, enabled, tripRates);
+        if (runner) {
+          const rMeta = STORE_META[runner.runnerUp] || { short: runner.runnerUp };
+          const rPrice = formatAud(
+            effectivePackPrice(item.matches[runner.runnerUp], tripRates[runner.runnerUp]) * qty
+          );
+          const diffText =
+            runner.diffAud > 0
+              ? `+${formatAud(runner.diffAud)}`
+              : runner.diffAud < 0
+              ? `−${formatAud(Math.abs(runner.diffAud))}`
+              : "same";
+          hintText = `${matchedCount}/${enabled.length} stores · ${rMeta.short} ${rPrice} (${diffText})`;
+        } else {
+          const blockedOthers = enabled.filter(
+            (sid) => sid !== store && state?.provider_health?.[sid]?.status === "blocked"
+          );
+          const blockedText = blockedOthers.length
+            ? `${blockedOthers.map((sid) => STORE_META[sid]?.short || sid).join(", ")} blocked`
+            : "no other match";
+          hintText = `${matchedCount}/${enabled.length} stores · ${blockedText}`;
+        }
+      }
+      compareHintHtml = `
+        <button
+          type="button"
+          class="row-compare-hint ${isChecking ? "hint-checking" : ""}"
+          data-open-swap-uid="${escapeHtml(item.uid)}"
+          data-open-swap-retailer="${escapeHtml(swapStore)}"
+        >${escapeHtml(hintText)}</button>
+      `;
+    }
 
     return `
       <div class="shop-row ${isBought ? "row-bought" : ""}" style="--row-accent:${meta ? meta.accent : "var(--divider-color)"}">
@@ -1108,20 +1330,15 @@ class AuGroceryCompareCard extends HTMLElement {
             ${
               meta
                 ? `<span class="store-badge" style="background:${meta.soft};color:${meta.accent}">${meta.short}</span>`
+                : isChecking
+                ? `<span class="store-badge badge-checking">Checking…</span>`
                 : `<span class="store-badge badge-unmatched">Unmatched</span>`
             }
             ${special ? `<span class="special-badge">${special}</span>` : ""}
             ${isPinned ? `<span class="pin-badge" title="Pinned SKU">PIN</span>` : ""}
           </div>
-          <div class="row-sub">
-            ${
-              cand
-                ? `${escapeHtml(cand.name)}${
-                    unitText ? ` · ${escapeHtml(unitText)}` : ""
-                  }${cand.source === "cache" ? " · Cached" : ""}`
-                : "No live match yet — tap swap or refresh"
-            }
-          </div>
+          ${subText ? `<div class="row-sub">${subText}</div>` : ""}
+          ${compareHintHtml}
         </div>
 
         <div class="row-right">
@@ -1238,7 +1455,9 @@ class AuGroceryCompareCard extends HTMLElement {
                       ? `${escapeHtml(cand.name)}${
                           unitText ? ` · ${escapeHtml(unitText)}` : ""
                         }`
-                      : "Not matched online"
+                      : item.searching_stores?.length
+                      ? `Checking ${escapeHtml(this._formatStoreNames(item.searching_stores))}…`
+                      : "No match found"
                   }</div>
                 </div>
                 <div class="plan-price-col">
@@ -1297,6 +1516,7 @@ class AuGroceryCompareCard extends HTMLElement {
             const special = getSpecialLabel(cand);
 
             if (!cand) {
+              const missing = this._missingStoreStatus(item, storeId, state);
               return `
                 <button
                   type="button"
@@ -1305,7 +1525,7 @@ class AuGroceryCompareCard extends HTMLElement {
                   data-open-swap-retailer="${storeId}"
                 >
                   <div class="cell-store"><span class="store-dot" style="background:${meta.accent}"></span>${meta.short}</div>
-                  <div class="cell-missing">Not listed online</div>
+                  <div class="cell-missing ${missing.cls}">${escapeHtml(missing.label)}</div>
                 </button>
               `;
             }
@@ -1356,14 +1576,56 @@ class AuGroceryCompareCard extends HTMLElement {
 
   _renderSwapSheet(state) {
     if (!this._swapSheet) return "";
-    const { uid, retailer } = this._swapSheet;
+    const { uid } = this._swapSheet;
     const item = (state.items || []).find((i) => i.uid === uid);
     if (!item) return "";
 
-    const meta = STORE_META[retailer] || { label: retailer, accent: "#666" };
+    const enabled = state.enabled_stores || ALL_STORE_IDS;
+    const retailer = enabled.includes(this._swapSheet.retailer)
+      ? this._swapSheet.retailer
+      : enabled[0] || this._swapSheet.retailer;
+    const meta = STORE_META[retailer] || { label: retailer, short: retailer, accent: "#666" };
     const candidates = item.candidates?.[retailer] || [];
     const currentId = item.matches?.[retailer]?.product_id || null;
     const pinnedId = item.pinned?.[retailer] || null;
+    const missing = this._missingStoreStatus(item, retailer, state);
+
+    const storeTabs = enabled
+      .map((sid) => {
+        const sMeta = STORE_META[sid] || { label: sid, short: sid, accent: "#666" };
+        const isActive = sid === retailer;
+        const isSearching = (item.searching_stores || []).includes(sid);
+        const match = item.matches?.[sid];
+        const health = state.provider_health?.[sid];
+        const tabMeta = isSearching
+          ? "Checking…"
+          : match
+          ? formatAud(effectivePackPrice(match))
+          : health?.status === "blocked"
+          ? "Blocked"
+          : "—";
+        return `
+          <button
+            type="button"
+            class="sheet-store-tab ${isActive ? "active" : ""}"
+            role="tab"
+            aria-selected="${isActive}"
+            style="--pill-accent:${sMeta.accent}"
+            data-swap-store="${escapeHtml(sid)}"
+          >
+            <span class="store-dot" style="background:${sMeta.accent}"></span>
+            <span>${escapeHtml(sMeta.short)}</span>
+            <span class="sheet-tab-meta">${escapeHtml(tabMeta)}</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    const queryNote =
+      item.search_query &&
+      item.search_query.trim().toLowerCase() !== String(item.name || "").trim().toLowerCase()
+        ? `<div class="sheet-query">Comparing stores for: <strong>${escapeHtml(item.search_query)}</strong></div>`
+        : "";
 
     const listHtml = candidates.length
       ? candidates
@@ -1413,7 +1675,7 @@ class AuGroceryCompareCard extends HTMLElement {
             `;
           })
           .join("")
-      : `<div class="empty-state">No online candidates cached for ${escapeHtml(meta.label)} yet. Try refreshing prices.</div>`;
+      : `<div class="empty-state">${escapeHtml(missing.detail)}</div>`;
 
     const unpinHtml = pinnedId
       ? `<button type="button" class="unpin-btn" data-unpin-query="${escapeHtml(
@@ -1428,9 +1690,11 @@ class AuGroceryCompareCard extends HTMLElement {
             <div>
               <div class="sheet-eyebrow" style="color:${meta.accent}">${escapeHtml(meta.label)} · Swap &amp; Pin</div>
               <div class="sheet-title">${escapeHtml(item.name)}</div>
+              ${queryNote}
             </div>
             <button type="button" id="btn-close-sheet" class="icon-btn" aria-label="Close">✕</button>
           </div>
+          <div class="sheet-store-tabs" role="tablist" aria-label="Supermarkets">${storeTabs}</div>
           ${unpinHtml}
           <div class="sheet-body">${listHtml}</div>
         </div>
@@ -1525,6 +1789,7 @@ class AuGroceryCompareCard extends HTMLElement {
         .pill-ok .status-dot { background: #178841; }
         .pill-cached .status-dot { background: #f59e0b; }
         .pill-degraded .status-dot { background: #e01a22; }
+        .pill-unchecked .status-dot { background: var(--secondary-text-color, #9ca3af); }
         .refresh-btn {
           border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
           background: var(--secondary-background-color, rgba(128,128,128,0.08));
@@ -1602,8 +1867,28 @@ class AuGroceryCompareCard extends HTMLElement {
           text-align: left;
           cursor: pointer;
         }
-        .suggest-row:hover, .suggest-row:focus-visible {
-          background: var(--secondary-background-color, rgba(128,128,128,0.1));
+        .suggest-row:hover, .suggest-row:focus-visible, .suggest-row.suggest-active {
+          background: var(--secondary-background-color, rgba(128,128,128,0.14));
+        }
+        .suggest-row.suggest-active {
+          outline: 2px solid var(--primary-color, #03a9f4);
+          outline-offset: -2px;
+        }
+        .suggest-raw {
+          background: var(--secondary-background-color, rgba(128,128,128,0.05));
+        }
+        .suggest-raw-plus {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 36px;
+          height: 36px;
+          border-radius: 8px;
+          background: rgba(3, 169, 244, 0.14);
+          color: var(--primary-color, #03a9f4);
+          font-size: 1.25rem;
+          font-weight: 800;
+          flex-shrink: 0;
         }
         .suggest-thumb { position: relative; flex-shrink: 0; }
         .suggest-thumb .store-dot { position: absolute; right: -2px; bottom: -2px; }
@@ -1762,7 +2047,7 @@ class AuGroceryCompareCard extends HTMLElement {
         .status-ok { background: rgba(23, 136, 65, 0.18); color: #178841; }
         .status-cached { background: rgba(245, 158, 11, 0.2); color: #d97706; }
         .status-blocked, .status-rate_limited, .status-error, .status-auth_error, .status-quota_exceeded { background: rgba(224, 26, 34, 0.16); color: #e01a22; }
-        .status-disabled { background: rgba(128,128,128,0.2); color: var(--secondary-text-color); }
+        .status-disabled, .status-unchecked { background: rgba(128,128,128,0.2); color: var(--secondary-text-color); }
         .health-err {
           width: 100%;
           font-size: 0.78rem;
@@ -2041,6 +2326,32 @@ class AuGroceryCompareCard extends HTMLElement {
         .badge-unmatched {
           background: rgba(128,128,128,0.16);
           color: var(--secondary-text-color);
+        }
+        .badge-checking {
+          background: rgba(3, 169, 244, 0.14);
+          color: var(--primary-color, #0284c7);
+        }
+        .row-compare-hint {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          margin-top: 3px;
+          padding: 0;
+          border: none;
+          background: transparent;
+          color: var(--secondary-text-color);
+          font-family: inherit;
+          font-size: 0.74rem;
+          font-weight: 600;
+          cursor: pointer;
+          text-align: left;
+        }
+        .row-compare-hint:hover {
+          color: var(--primary-color, #03a9f4);
+          text-decoration: underline;
+        }
+        .row-compare-hint.hint-checking {
+          color: var(--primary-color, #0284c7);
         }
         .special-badge {
           font-size: 0.66rem;
@@ -2323,6 +2634,16 @@ class AuGroceryCompareCard extends HTMLElement {
           color: var(--secondary-text-color);
           margin-top: 6px;
         }
+        .cell-missing.missing-checking {
+          color: var(--primary-color, #0284c7);
+          font-weight: 600;
+        }
+        .cell-missing.missing-blocked {
+          color: #e01a22;
+        }
+        .cell-missing.missing-warn {
+          color: #d97706;
+        }
         .cell-badges {
           display: flex;
           flex-wrap: wrap;
@@ -2377,6 +2698,42 @@ class AuGroceryCompareCard extends HTMLElement {
         .sheet-title {
           font-size: 1.08rem;
           font-weight: 800;
+        }
+        .sheet-query {
+          font-size: 0.76rem;
+          color: var(--secondary-text-color);
+          margin-top: 2px;
+        }
+        .sheet-store-tabs {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .sheet-store-tab {
+          flex: 1;
+          min-width: 88px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 5px;
+          padding: 7px 10px;
+          border-radius: 10px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          background: transparent;
+          color: var(--primary-text-color);
+          font-family: inherit;
+          font-size: 0.78rem;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .sheet-store-tab.active {
+          border-color: var(--pill-accent);
+          background: var(--secondary-background-color, rgba(128,128,128,0.14));
+          font-weight: 700;
+        }
+        .sheet-tab-meta {
+          font-size: 0.72rem;
+          color: var(--secondary-text-color);
         }
         .sheet-body {
           overflow-y: auto;

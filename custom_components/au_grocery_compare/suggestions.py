@@ -72,6 +72,19 @@ class SuggestionSearch:
         """Return a product previously sent to a card, so clients never supply prices."""
         return self._offered.get((retailer, product_id))
 
+    def get_fresh_candidates(
+        self, store: RetailerId, normalized: str
+    ) -> list[ProductCandidate] | None:
+        """Return unexpired in-memory suggestion results so add-item avoids duplicate fetches."""
+        remembered = self._cache.get((store, normalized))
+        if not remembered:
+            return None
+        fetched_at, candidates = remembered
+        ttl = timedelta(hours=self._coordinator.cache_ttl_hours)
+        if datetime.now(UTC) - fetched_at > ttl:
+            return None
+        return list(candidates)
+
     async def async_search(self, query: str, limit: int) -> dict[str, Any]:
         """Return ranked suggestions plus the native stores that could not answer."""
         query = query.strip()

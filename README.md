@@ -33,8 +33,8 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 - **Canonical Unit-Price Normalization:** Normalizes `g`/`100g`/`kg` → `$/kg`, `mL`/`100mL`/`L` → `$/L`, `ea`/`pack` → `$/ea`, and `sheets` → `$/100 sheets` for fair cross-store comparison.
 - **Basket Optimizer & Sensors:** Computes split-store total, Woolworths/Coles/ALDI single-store totals (with coverage counts), potential savings, and per-store trolley progress.
 - **Store Options on the Card:** A ⚙ pop-up sheet for supermarkets, postcode, ranking, discounts and monthly vouchers.
-- **Lookup As You Type:** Product suggestions from ALDI and Coles under the quick-add box; never uses Apify credits.
-- **Swap & Pin Across Trips:** Tap any store cell to inspect top candidates and either **"Use this trip"** or **"Pin for future lists"**. Clearing bought items after checkout preserves your pinned brand preferences.
+- **Lookup As You Type:** Relevance-ranked, store-balanced product suggestions from ALDI and Coles under the quick-add box (with keyboard navigation and an explicit free-text compare option); never uses Apify credits.
+- **Swap & Pin Across Trips:** Tap any store cell or Shop row comparison hint to open the multi-store **Swap & Pin** sheet, switch between Woolworths, Coles, and ALDI tabs, and either **"Use this trip"** or **"Pin for future lists"**. Clearing bought items after checkout preserves your pinned brand preferences.
 - **Automatic Light & Dark Theme:** Styled with native Home Assistant CSS theme tokens plus Woolworths green, Coles red, and ALDI blue accents.
 
 ---
@@ -87,7 +87,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.3.0` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.3.1` as a JavaScript module resource.)*
 
 ---
 
@@ -108,11 +108,11 @@ Only Home Assistant administrators see the button and can save. Changing the pos
 
 ## Lookup As You Type
 
-Type at least three characters in the quick-add box and, after a short pause, matching products appear underneath with store, pack size, price after your always-on discount, unit price and specials.
+Type at least three characters in the quick-add box and, after a short pause, relevance-ranked and store-balanced products appear underneath with store, pack size, price after your always-on discount, unit price and specials.
 
-- **Tap a suggestion** to add it. That product is shown for its store straight away, and the usual comparison then runs across all your enabled stores. The choice applies to that list item only; use **Pin for future lists** to make it permanent.
-- **Press Enter or Add** to add your own text. **Escape** or tapping elsewhere closes the list.
-- **Typeahead uses native direct stores only (ALDI and Coles), so it never consumes Apify credits** or calls your Custom REST endpoint. Woolworths is not searched while you type. If neither ALDI nor Coles is enabled, there are no suggestions.
+- **Tap a suggestion** (or navigate with **ArrowUp / ArrowDown** and press **Enter**) to add it. That product is shown for its store straight away, and competing stores are searched progressively using a clean, store-agnostic query (stripping private-label branding while keeping the pack size). The choice applies to that list item only; use **Pin for future lists** to make it permanent.
+- **Press Enter, Add, or select `Add "<your text>" (compare all stores)`** to add free text. **Escape** or tapping elsewhere closes the list.
+- **Typeahead uses native direct stores only (ALDI and Coles), so it never consumes Apify credits** or calls your Custom REST endpoint. Woolworths compares after adding. Fresh suggestion results are reused when you add the item, avoiding duplicate requests.
 - Results are cached for the price cache TTL and requests are throttled per retailer. A store that blocks or rate-limits is left alone for a minute while the other still answers.
 
 Tapping a suggestion then runs the normal lookup for the new item, which uses your external provider for the stores it is routed to, exactly as adding typed text does.
@@ -230,7 +230,7 @@ Your endpoint may return **either** a retailer-keyed JSON object **or** a flat J
 - `sensor.au_grocery_aldi_total` (`AUD`, `measurement`)
 - `sensor.au_grocery_potential_savings` (`AUD`, `measurement`)
 - `sensor.au_grocery_monthly_discount_opportunity` (recommended retailer ID or `none`, with estimated savings, basket totals, and the reset date when there is a recommendation)
-- `sensor.au_grocery_provider_status` (`ok` / `degraded` / `cached`, with compact per-store status attributes)
+- `sensor.au_grocery_provider_status` (`ok` / `degraded` / `cached` / `unchecked`, with compact per-store status attributes)
 
 ### Services
 - `au_grocery_compare.refresh_prices` — Optional `force: true` to bypass fresh cache.
