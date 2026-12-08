@@ -20,8 +20,8 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 |----------|----------------------|---------------|-------|
 | **ALDI AU** | Works directly (`api.aldi.com.au/v3/product-search`) | **National** | Returns live AUD prices, unit prices, pack sizes, and images for ALDI's online walk-in catalog. Postcode is not used by ALDI's walk-in search API. |
 | **Coles AU** | Works directly when unchallenged (`coles.com.au/search/products` SSR) | **National** (default catalog) | Parses embedded Next.js product JSON politely. Rapid or datacenter requests may trigger an Imperva challenge, which cleanly reports `blocked` and falls back to cache or optional **BYO REST / Apify**. |
-| **Woolworths AU** | Typically **blocked** (`HTTP 403` Akamai edge) on non-browser HTTP clients | **Postcode** | Sends configured postcode, never attempts Akamai evasion, and reports `blocked` cleanly. Enable native **Apify** (recommended, free tier works with `Woolworths only` routing) or **Custom REST** in Options Flow for live Woolworths prices. |
-| **Apify (Native)** | First-class Apify API v2 `run-sync-get-dataset-items` client | **Postcode** | Paste your Apify API token straight into Options Flow — no external wrapper server needed. Defaults to `Woolworths only` routing so ALDI & Coles stay free and direct. |
+| **Woolworths AU** | Typically **blocked** (`HTTP 403` Akamai edge) on non-browser HTTP clients | **Postcode** | Direct requests use the configured postcode. See [Set up Apify](#set-up-apify) or configure a Custom REST endpoint to use an external source. |
+| **Apify (Native)** | Apify API v2 `run-sync-get-dataset-items` | **Actor-dependent** | The integration sends the configured postcode. Store-level pricing depends on whether the selected Actor uses it. |
 | **Custom REST (BYO)** | User-controlled HTTP/HTTPS endpoint | **Postcode** | Receives `query`, `postcode`, `retailer`, and `limit` on every request; supports `Woolworths only`, `Blocked fallback`, or `All enabled stores` routing. |
 
 ---
@@ -87,7 +87,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.3.1` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.3.2` as a JavaScript module resource.)*
 
 ---
 
@@ -119,7 +119,7 @@ Tapping a suggestion then runs the normal lookup for the new item, which uses yo
 
 ## Providers & Caching (Integration Options)
 
-API tokens and provider settings stay in Home Assistant and are never sent to the card. Open **Settings → Devices & Services → AU Grocery Compare → Configure**.
+Provider settings are saved in Home Assistant. The integration uses your API token server-side. Open **Settings → Devices & Services → AU Grocery Compare → Configure**.
 
 | Option | Default | Range / Values | Description |
 |--------|---------|----------------|-------------|
@@ -127,8 +127,8 @@ API tokens and provider settings stay in Home Assistant and are never sent to th
 | **Candidates kept per store** | `5` | `3–10` | Top candidates retained for one-tap Swap & Pin |
 | **Direct lookup throttle (s)** | `1.5` | `0.5–10.0` | Minimum polite delay between requests per retailer |
 | **External price provider** | `disabled` | `disabled` / `apify` / `custom_rest` | Choose native Apify API v2 or a self-hosted Custom REST endpoint |
-| **External provider store routing** | `woolworths_only` | `woolworths_only` / `blocked_fallback` / `all_enabled` | Keep ALDI & Coles free/direct (`woolworths_only`), auto-fallback only when blocked (`blocked_fallback`), or route all stores |
-| **External provider timeout (s)** | `35` | `10–90` | Separate timeout for Apify actor runs and Custom REST calls |
+| **External provider store routing** | `woolworths_only` | `woolworths_only` / `blocked_fallback` / `all_enabled` | Use the provider for Woolworths only, after a direct error or empty result, or for all enabled stores |
+| **External provider timeout (seconds)** | `35` | `10–90` | Timeout for Apify and Custom REST requests |
 | **Apify Actor ID** | `serenido~au-supermarket-prices` | `owner~actor-name` | Any compatible AU supermarket Apify actor (`owner/actor` is normalized to `owner~actor`) |
 | **Custom REST endpoint URL** | *(empty)* | `http://` or `https://` | Used when **External price provider** is `custom_rest` |
 | **Apify / Custom REST API token** | *(empty)* | Masked secret | Sent only via `Authorization: Bearer` header; leave blank on save to keep existing token |
@@ -152,17 +152,40 @@ For example, a store's 5% always-on discount takes a $200 matched basket to $190
 
 ---
 
-## Woolworths via Apify (Free Tier — No Wrapper Server Needed)
+## Set up Apify
 
-Because Woolworths blocks non-browser HTTP requests with Akamai (`HTTP 403`), AU Grocery Compare includes a native **Apify API v2** provider in Options Flow.
+Apify is an optional cloud provider. Woolworths typically blocks direct requests from this integration, and Coles can also block or rate-limit them. Apify runs a separate Actor using the item search, requested retailer, and postcode sent by Home Assistant.
 
-1. Create a free [Apify](https://apify.com/) account and copy your Personal API Token from **Apify Console → Settings → Integrations**.
-2. In Home Assistant, open **Settings → Devices & Services → AU Grocery Compare → Configure**.
-3. Set **External price provider** to **Apify (native API v2 token)**.
-4. Keep **External provider store routing** on **Woolworths only** (keeps ALDI and Coles direct & free!) or choose **Blocked fallback** if you also want automatic fallback whenever Coles hits an Imperva challenge.
-5. Keep the default **Apify Actor ID** (`serenido~au-supermarket-prices`) or enter any compatible AU supermarket actor ID (`owner~actor-name`), paste your **API token**, and click **Submit**.
+1. [Create an Apify account](https://console.apify.com/sign-up). In **Apify Console → Settings → API & Integrations**, select **Create a new token** under **Personal API tokens**. Give it a name, choose an expiration, create it, and copy it when Apify displays it. Keep the token private. [Apify API token instructions](https://docs.apify.com/account/api-tokens)
+2. Start with the integration's default Actor, **Coles, Woolworths & ALDI Scraper**, with ID `serenido~au-supermarket-prices`. Its public schema accepts `searchTerms` and `maxItemsPerStore`. Its retailer switches default to all three stores, and it does not document a postcode field. Home Assistant routing determines when the Actor is called and which labelled rows are used, so the Actor may query and charge for more than one retailer even on **Woolworths only**. Treat the default Actor's prices as having unverified postcode coverage. [Actor in Apify Store](https://apify.com/serenido/au-supermarket-prices) · [Actor input schema](https://apify.com/serenido/au-supermarket-prices/input-schema)
+3. Open **Settings → Devices & Services → AU Grocery Compare → Configure**. In **Providers & Caching**, enter these settings and select **Submit**.
 
-> **Keeping Apify Free-Tier Usage Minimal:** AU Grocery Compare caches successful search results in Home Assistant `.storage` for `cache_ttl_hours` (default `12 h`, adjustable up to `72 h`). Routine refreshes skip fresh cache entries and never burn extra Apify runs unless you explicitly force a refresh. If Apify hits a monthly credit limit (`HTTP 402`), AU Grocery Compare reports `quota_exceeded` in Provider Health and falls back cleanly to cached prices (up to 7 days).
+   | Field | Value |
+   |-------|-------|
+   | **External price provider** | **Apify (native API v2 token)** |
+   | **External provider store routing** | **Woolworths only (keeps ALDI & Coles free/direct)** for an initial test. **Blocked fallback** tries direct first and can use Apify after a direct error or empty result. **All enabled stores** sends each enabled store's regular lookups to Apify. |
+   | **External provider timeout (seconds)** | Start with `35` seconds. The field accepts `10–90` seconds. |
+   | **Apify Actor ID (owner~actor-name)** | `serenido~au-supermarket-prices`, or the ID of a compatible Actor. The form also accepts `owner/actor-name` and normalizes it. |
+   | **Custom REST endpoint URL (http:// or https://)** | Leave blank for Apify. |
+   | **Apify / Custom REST API token (leave blank to keep existing)** | Paste the token on first setup or when replacing it. Leave blank on later edits to retain the saved token. |
+
+4. Enable **Woolworths** in the card's **Store Options** and add one new item using the free-text compare option. The typing suggestions alone use direct providers. After the item lookup finishes, click the status indicator in the card header to open **Provider Health**. The Woolworths row should show source `apify` and status `ok`. Also check that the item has a price, since a valid response with no usable products can still show `ok`. Check **Runs** in Apify Console for the matching run and its dataset. [Apify Console navigation](https://docs.apify.com/account/console)
+
+### Choose another Actor
+
+Check its **Input**, **Output**, and **Pricing** tabs first. Home Assistant sends a JSON request to Apify's synchronous dataset endpoint with `searchTerms`, `query` and `search`, retailer fields `stores`, `supermarkets` and `retailer`, a `postcode`, and result caps `maxItemsPerStore` and `maxResults`. Choose an Actor that can search via those inputs without extra required fields and can finish within the configured timeout. Dataset rows need a product name and a positive AUD price, for example `name` and `price`. For multi-retailer results, rows should identify the chain, for example `retailer: woolworths`. Check that the Actor documents use of `postcode` if you need local pricing. The Actor ID alone does not verify compatibility. [Apify synchronous dataset API](https://docs.apify.com/api/v2/actor-run-sync-get-dataset-items-post)
+
+### Costs and troubleshooting
+
+Apify's Free plan currently includes $5 in monthly usage credits and requires no credit card. The default Actor lists charges for starting a run and for products saved. Check the Actor's pricing for your plan and monitor usage under **Billing** in Apify Console. The integration reuses fresh cached lookups for the configured TTL (12 hours by default). New searches and expired cache entries can start a run. The card's **Refresh prices** button forces lookups for all active items, so use a new one-item search for the initial test. [Apify plans](https://apify.com/pricing) · [Default Actor pricing](https://apify.com/serenido/au-supermarket-prices/pricing)
+
+| Provider Health or symptom | What to check |
+|----------------------------|---------------|
+| `auth_error` (HTTP 401 or 403 from Apify) | Check the token's expiry and permissions and whether your account can run the Actor. Paste a current token in **Configure**. |
+| `quota_exceeded` (HTTP 402) or `rate_limited` (HTTP 429) | Check plan usage and Actor charges for 402. For 429, allow time before retrying. If matching cached prices are available, they can still appear for up to seven days. |
+| `error`, timeout or HTTP 404 | Check the Actor ID and availability and look up the run in Apify Console. If a valid run needs more than 35 seconds, increase the timeout within the supported range. |
+| `apify` / `ok` with no price | Inspect the dataset for usable price rows from the requested retailer. Try a specific product and check the Actor's current input and output schema. |
+| `direct` / `blocked`, or no Apify run | Confirm the provider mode, routing, and enabled store. A cached result can skip the call. In **Blocked fallback**, a direct result can satisfy the lookup. |
 
 ---
 

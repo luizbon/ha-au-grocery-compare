@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up AU Grocery Compare",
-        "description": "Configure your grocery shopping list, Australian postcode, and supermarkets to compare.",
+        "description": "Configure your grocery list, Australian postcode and supermarkets. After setup, you can add Apify in Configure. [Apify setup guide]({apify_setup_url})",
         "data": {
           "list_name": "Shopping list name",
           "postcode": "Australian postcode (4 digits)",
@@ -20,7 +20,7 @@
     "step": {
       "init": {
         "title": "Providers & Caching",
-        "description": "Price providers, API token, caching and request throttling. Stores, postcode, ranking and discounts are set on the dashboard card (Store Options gear button).",
+        "description": "Set price providers, caching and request throttling. To use Apify, choose Apify as the external provider and enter an Actor ID and API token. [Apify setup guide]({apify_setup_url})\n\nChange stores, postcode, ranking and discounts in Store Options on the dashboard card.",
         "data": {
           "cache_ttl_hours": "Price cache TTL (hours)",
           "max_candidates": "Candidates kept per store",
