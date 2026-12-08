@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -97,6 +97,16 @@ WS_CLEAR_BOUGHT = f"{DOMAIN}/clear_bought"
 WS_SELECT_CANDIDATE = f"{DOMAIN}/select_candidate"
 WS_UNPIN_MATCH = f"{DOMAIN}/unpin_match"
 WS_REFRESH = f"{DOMAIN}/refresh"
+WS_UPDATE_STORE_OPTIONS = f"{DOMAIN}/update_store_options"
+WS_SEARCH_SUGGESTIONS = f"{DOMAIN}/search_suggestions"
+
+# Lookup-as-you-type (native direct stores only)
+SUGGESTION_MIN_QUERY_LENGTH = 3
+SUGGESTION_DEFAULT_LIMIT = 8
+SUGGESTION_MAX_LIMIT = 20
+SUGGESTION_TIMEOUT_SECONDS = 6.0
+SUGGESTION_COOLDOWN_SECONDS = 60
+SUGGESTION_MAX_CACHE_ENTRIES = 100
 
 # Service names
 SERVICE_REFRESH_PRICES = "refresh_prices"

@@ -50,6 +50,7 @@ class AldiProvider:
 
     retailer = RetailerId.ALDI
     pricing_scope = "national"
+    supports_native_search = True
 
     def __init__(
         self,
