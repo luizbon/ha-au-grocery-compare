@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -24,6 +24,7 @@ CONF_CACHE_TTL_HOURS = "cache_ttl_hours"
 CONF_STALE_FALLBACK_DAYS = "stale_fallback_days"
 CONF_MAX_CANDIDATES = "max_candidates"
 CONF_THROTTLE_SECONDS = "throttle_seconds"
+CONF_STORE_DISCOUNTS = "store_discounts"
 
 # External provider (Apify / Custom REST) keys
 CONF_EXTERNAL_PROVIDER_MODE = "external_provider_mode"
@@ -101,6 +102,10 @@ WS_REFRESH = f"{DOMAIN}/refresh"
 SERVICE_REFRESH_PRICES = "refresh_prices"
 SERVICE_CLEAR_BOUGHT = "clear_bought"
 SERVICE_PIN_PRODUCT = "pin_product"
+SERVICE_MARK_MONTHLY_DISCOUNT_USED = "mark_monthly_discount_used"
+
+WS_SET_MONTHLY_DISCOUNT_TRIP = f"{DOMAIN}/set_monthly_discount_trip"
+WS_MARK_MONTHLY_DISCOUNT_USED = f"{DOMAIN}/{SERVICE_MARK_MONTHLY_DISCOUNT_USED}"
 
 # Retailer display names
 RETAILER_LABELS: dict[str, str] = {

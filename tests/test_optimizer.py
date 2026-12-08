@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from custom_components.au_grocery_compare.models import (
     GroceryItem,
+    MonthlyVoucher,
     ProductCandidate,
     RetailerId,
+    StoreDiscount,
+    monthly_period,
 )
 from custom_components.au_grocery_compare.optimizer import (
     optimize_basket,
@@ -88,6 +93,7 @@ def test_pick_best_store_honors_manual_override() -> None:
         name="Milk 2L",
         normalized_query="milk 2l",
         selected_store=RetailerId.WOOLWORTHS,
+        manual_store_override=True,
         matches={
             RetailerId.WOOLWORTHS: _cand(RetailerId.WOOLWORTHS, "w1", 3.50, 1.75, "L"),
             RetailerId.ALDI: _cand(RetailerId.ALDI, "a1", 3.09, 1.55, "L"),
@@ -245,3 +251,133 @@ def test_optimize_basket_zero_matches_returns_none_totals_not_zero() -> None:
     assert summary_empty.split_total_aud == pytest.approx(0.0)
     assert summary_empty.store_totals_aud[RetailerId.ALDI] == pytest.approx(0.0)
     assert summary_empty.potential_savings_aud == pytest.approx(0.0)
+
+
+@pytest.mark.parametrize("ranking_mode", ["unit_price", "pack_price"])
+def test_always_on_discount_reprices_existing_auto_assignment(ranking_mode: str) -> None:
+    """A saved auto assignment can change after a discount, while a manual override survives."""
+    coles, aldi = RetailerId.COLES, RetailerId.ALDI
+    item = GroceryItem(
+        uid="basket",
+        name="Rice",
+        normalized_query="rice",
+        quantity=2,
+        selected_store=aldi,
+        matches={
+            coles: _cand(coles, "c1", 10, 5, "kg"),
+            aldi: _cand(aldi, "a1", 9.75, 4.875, "kg"),
+        },
+    )
+    assert optimize_basket([item], [coles, aldi], ranking_mode)[0]["basket"] == aldi
+    discounts = {coles: StoreDiscount(always_on_discount_pct=5)}
+    picks, summary = optimize_basket([item], [coles, aldi], ranking_mode, discounts=discounts)
+    assert picks["basket"] == coles
+    assert summary.split_total_aud == 19
+    assert summary.store_totals_aud == {coles: 19, aldi: 19.5}
+    assert summary.by_store_buckets[coles].remaining_total_aud == 19
+    payload = item.to_dict(discounts)["matches"]["coles"]
+    assert payload["price_aud"] == 10
+    assert payload["effective_price_aud"] == 9.5
+    assert payload["effective_unit_price_aud"] == 4.75
+    assert payload["applied_discount_pct"] == 5
+    item.manual_store_override = True
+    assert (
+        optimize_basket([item], [coles, aldi], ranking_mode, discounts=discounts)[0]["basket"]
+        == aldi
+    )
+
+
+@pytest.mark.parametrize(
+    ("cap", "minimum", "minimum_savings", "savings", "recommended", "below"),
+    [
+        (12, 150, 10, 12, True, False),
+        (0, 150, 10, 18, True, False),
+        (12, 181, 10, 12, False, True),
+        (12, 180, 12.01, 12, False, False),
+        (12, 180, 12, 12, True, False),
+    ],
+)
+def test_monthly_opportunity_estimates(
+    cap, minimum, minimum_savings, savings, recommended, below
+) -> None:
+    """Apply the voucher after the always-on discount and compare equal coverage."""
+    coles, aldi = RetailerId.COLES, RetailerId.ALDI
+    items = [
+        GroceryItem(
+            uid="rice",
+            name="Rice",
+            normalized_query="rice",
+            matches={coles: _cand(coles, "c1", 100), aldi: _cand(aldi, "a1", 80)},
+        ),
+        GroceryItem(
+            uid="oil", name="Oil", normalized_query="oil", matches={coles: _cand(coles, "c2", 100)}
+        ),
+        GroceryItem(
+            uid="milk", name="Milk", normalized_query="milk", matches={aldi: _cand(aldi, "a2", 20)}
+        ),
+    ]
+    discounts = {
+        coles: StoreDiscount(
+            always_on_discount_pct=10,
+            monthly_discount_pct=10,
+            cap_aud=cap,
+            min_basket_aud=minimum,
+            min_savings_aud=minimum_savings,
+        )
+    }
+    _, summary = optimize_basket(
+        items,
+        [coles, aldi],
+        discounts=discounts,
+        vouchers={coles: MonthlyVoucher(False, False, "2026-12-01")},
+    )
+    opportunity = summary.monthly_opportunities[coles]
+    assert summary.split_total_aud == 190
+    assert opportunity.store_basket_aud == 180
+    assert opportunity.estimated_savings_aud == savings
+    assert opportunity.all_at_store_total_aud == 180 - savings
+    assert opportunity.beats_split_by_aud == 170 - (180 - savings)
+    assert opportunity.split_with_voucher_total_aud == 181
+    assert opportunity.matched_items == 2
+    assert opportunity.recommended is recommended
+    assert opportunity.below_threshold is below
+
+
+def test_trip_shares_one_cap_between_bought_and_remaining() -> None:
+    """Checking off an item does not apply a second monthly cap to the trip."""
+    coles = RetailerId.COLES
+    items = [
+        GroceryItem(
+            uid=uid, name=uid, normalized_query=uid, matches={coles: _cand(coles, uid, 100)}
+        )
+        for uid in ("bread", "milk")
+    ]
+    discounts = {
+        coles: StoreDiscount(always_on_discount_pct=10, monthly_discount_pct=20, cap_aud=20)
+    }
+    vouchers = {coles: MonthlyVoucher(False, True, "2026-12-01")}
+    _, summary = optimize_basket(items, [coles], discounts=discounts, vouchers=vouchers)
+    assert summary.split_total_aud == 160
+    assert summary.store_totals_aud[coles] == 160
+    items[0].bought = True
+    items[0].bought_store = coles
+    _, summary = optimize_basket(items, [coles], discounts=discounts, vouchers=vouchers)
+    assert summary.split_total_aud == 80
+    assert summary.by_store_buckets[coles].bought_total_aud == 80
+    assert summary.store_totals_aud[coles] == 72
+    assert summary.trip_discount_rates[coles] == pytest.approx(20 / 180)
+    assert summary.single_store_discount_rates[coles] == 0.2
+
+
+@pytest.mark.parametrize(
+    ("today", "day", "period", "next_reset"),
+    [
+        ("2026-12-31", 1, "2026-12-01", "2027-01-01"),
+        ("2027-01-01", 28, "2026-12-28", "2027-01-28"),
+        ("2027-02-28", 28, "2027-02-28", "2027-03-28"),
+        ("2028-02-29", 28, "2028-02-28", "2028-03-28"),
+    ],
+)
+def test_monthly_period_spans_short_months_and_year_end(today, day, period, next_reset) -> None:
+    """Reset dates work at month and year boundaries."""
+    assert monthly_period(date.fromisoformat(today), day) == (period, next_reset)

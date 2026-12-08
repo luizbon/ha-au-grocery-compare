@@ -31,6 +31,7 @@ class GroceryStore:
         self._items: dict[str, GroceryItem] = {}
         self._pins: dict[str, PinnedMatch] = {}
         self._cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._monthly_vouchers: dict[str, dict[str, str]] = {}
 
     @property
     def items(self) -> list[GroceryItem]:
@@ -63,6 +64,7 @@ class GroceryStore:
             if isinstance(entry, dict) and "fetched_at" in entry and "candidates" in entry:
                 self._cache[key] = entry
         self._evict_if_needed()
+        self._monthly_vouchers = raw.get("monthly_vouchers", {})
 
     async def async_save(self) -> None:
         """Persist items, pinned matches, and bounded price cache."""
@@ -70,8 +72,33 @@ class GroceryStore:
             "items": [item.to_dict() for item in self._items.values()],
             "pins": [pin.to_dict() for pin in self._pins.values()],
             "cache": dict(self._cache),
+            "monthly_vouchers": {
+                store: state.copy() for store, state in self._monthly_vouchers.items()
+            },
         }
         await self._store.async_save(payload)
+
+    def monthly_voucher(self, retailer: RetailerId) -> tuple[str | None, str | None]:
+        """Return the periods in which a voucher was used and applied for the trip."""
+        state = self._monthly_vouchers.get(retailer, {})
+        return state.get("used_period"), state.get("applied_for_trip")
+
+    def set_monthly_voucher(
+        self, retailer: RetailerId, *, used_period: str | None, applied_for_trip: str | None
+    ) -> None:
+        """Store the voucher periods, dropping empty retailer entries."""
+        state = {
+            name: period
+            for name, period in (
+                ("used_period", used_period),
+                ("applied_for_trip", applied_for_trip),
+            )
+            if period is not None
+        }
+        if state:
+            self._monthly_vouchers[retailer] = state
+        else:
+            self._monthly_vouchers.pop(retailer, None)
 
     def get_item(self, uid: str) -> GroceryItem | None:
         """Return an item by UID."""

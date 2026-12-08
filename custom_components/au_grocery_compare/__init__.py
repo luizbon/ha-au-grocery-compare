@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ServiceValidationError
 
 from .const import (
     DOMAIN,
@@ -18,6 +19,7 @@ from .const import (
     FRONTEND_CARD_URL,
     PLATFORMS,
     SERVICE_CLEAR_BOUGHT,
+    SERVICE_MARK_MONTHLY_DISCOUNT_USED,
     SERVICE_PIN_PRODUCT,
     SERVICE_REFRESH_PRICES,
 )
@@ -122,6 +124,21 @@ def _async_register_services(hass: HomeAssistant) -> None:
         for coordinator in _iter_coordinators(hass, entry_id):
             await coordinator.async_pin_product_by_query(query, retailer, product_id)
 
+    async def handle_monthly_discount_used(call: ServiceCall) -> None:
+        entries: dict[str, GroceryCompareCoordinator] = hass.data.get(DOMAIN, {})
+        retailer = call.data["retailer"]
+        entry_id = call.data.get("entry_id")
+        targets = [
+            coordinator
+            for key, coordinator in entries.items()
+            if (entry_id is None or entry_id == key)
+            and retailer in coordinator.summary.monthly_opportunities
+        ]
+        if not targets:
+            raise ServiceValidationError("No matching list has a voucher configured for this store")
+        for coordinator in targets:
+            await coordinator.async_set_monthly_voucher(retailer, used=call.data["used"])
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_REFRESH_PRICES,
@@ -157,6 +174,18 @@ def _async_register_services(hass: HomeAssistant) -> None:
             }
         ),
     )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_MARK_MONTHLY_DISCOUNT_USED,
+        handle_monthly_discount_used,
+        schema=vol.Schema(
+            {
+                vol.Required("retailer"): _RETAILER_SCHEMA,
+                vol.Optional("used", default=True): bool,
+                vol.Optional("entry_id"): str,
+            }
+        ),
+    )
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -185,7 +214,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if coordinator is not None:
             await coordinator.async_shutdown_cleanup()
         if not hass.data.get(DOMAIN):
-            for svc in (SERVICE_REFRESH_PRICES, SERVICE_CLEAR_BOUGHT, SERVICE_PIN_PRODUCT):
+            for svc in (
+                SERVICE_REFRESH_PRICES,
+                SERVICE_CLEAR_BOUGHT,
+                SERVICE_PIN_PRODUCT,
+                SERVICE_MARK_MONTHLY_DISCOUNT_USED,
+            ):
                 if hass.services.has_service(DOMAIN, svc):
                     hass.services.async_remove(DOMAIN, svc)
     return unload_ok

@@ -85,13 +85,13 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.1.2` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.2.0` as a JavaScript module resource.)*
 
 ---
 
 ## Configuration & Options Flow
 
-Every setting is managed through **Settings → Devices & Services → AU Grocery Compare → Configure** — nothing is hardcoded in cards or automations:
+Open **Settings → Devices & Services → AU Grocery Compare → Configure → General & Providers** to change these settings.
 
 | Option | Default | Range / Values | Description |
 |--------|---------|----------------|-------------|
@@ -108,14 +108,31 @@ Every setting is managed through **Settings → Devices & Services → AU Grocer
 | **Custom REST endpoint URL** | *(empty)* | `http://` or `https://` | Used when **External price provider** is `custom_rest` |
 | **Apify / Custom REST API token** | *(empty)* | Masked secret | Sent only via `Authorization: Bearer` header; leave blank on save to keep existing token |
 
+### Store Discounts & Monthly Big-List Optimizer
+
+In v0.2.0, open **Configure → Store Discounts & Monthly Vouchers** to set discounts separately for Woolworths, Coles, and ALDI. Both percentages start at **0% (disabled)**. Existing lists, providers, and pins carry forward when you upgrade.
+
+| Setting per store | Default | How it works |
+|-------------------|---------|--------------|
+| Always-on discount | 0% | 0–50% in 0.5-point increments. Changes the pack and unit prices used for ranking and totals. |
+| Monthly voucher discount | 0% | 0–50% in 0.5-point increments. Available once per reset period. |
+| Monthly voucher savings cap | $50 | Maximum voucher savings in AUD. Enter 0 for no cap. |
+| Minimum matched basket | $150 | The store's matched subtotal after its always-on discount must reach this amount for a recommendation. |
+| Minimum voucher savings | $10 | The estimated voucher savings must reach this amount for a recommendation. |
+| Monthly reset day | 1 | Day 1–28 in Home Assistant's local time zone. |
+
+For example, a store's 5% always-on discount takes a $200 matched basket to $190. A 10% monthly voucher capped at $15 then takes it to $175. If the same items cost $179 when split across stores, the banner shows $15 in voucher savings and $4 saved compared with splitting. When the store has partial catalog coverage, the comparison uses the same matched items in both totals. A smaller basket gets a hold hint.
+
+**Apply for this trip** includes the voucher in the split and Shop estimates for items assigned to that store. Its cap is shared across remaining and bought items. Compare and the single-store summary tile show the estimate for buying the matched remaining basket at that store. Use **By Store** to change item assignments. Tap **Mark used** when you redeem the voucher. This clears the trip toggle and records its use through restarts and **Clear bought**. Open the header status popover to see the next reset date or tap **Undo used**. The next reset date restores availability automatically, and you can apply the voucher again for a new shop.
+
 ---
 
 ## Woolworths via Apify (Free Tier — No Wrapper Server Needed)
 
-Because Woolworths blocks non-browser HTTP requests with Akamai (`HTTP 403`), v0.1.2 includes a native **Apify API v2** provider built straight into Options Flow:
+Because Woolworths blocks non-browser HTTP requests with Akamai (`HTTP 403`), AU Grocery Compare includes a native **Apify API v2** provider in Options Flow.
 
 1. Create a free [Apify](https://apify.com/) account and copy your Personal API Token from **Apify Console → Settings → Integrations**.
-2. In Home Assistant, open **Settings → Devices & Services → AU Grocery Compare → Configure**.
+2. In Home Assistant, open **Settings → Devices & Services → AU Grocery Compare → Configure → General & Providers**.
 3. Set **External price provider** to **Apify (native API v2 token)**.
 4. Keep **External provider store routing** on **Woolworths only** (keeps ALDI and Coles direct & free!) or choose **Blocked fallback** if you also want automatic fallback whenever Coles hits an Imperva challenge.
 5. Keep the default **Apify Actor ID** (`serenido~au-supermarket-prices`) or enter any compatible AU supermarket actor ID (`owner~actor-name`), paste your **API token**, and click **Submit**.
@@ -187,12 +204,14 @@ Your endpoint may return **either** a retailer-keyed JSON object **or** a flat J
 - `sensor.au_grocery_coles_total` (`AUD`, `measurement`)
 - `sensor.au_grocery_aldi_total` (`AUD`, `measurement`)
 - `sensor.au_grocery_potential_savings` (`AUD`, `measurement`)
+- `sensor.au_grocery_monthly_discount_opportunity` (recommended retailer ID or `none`, with estimated savings, basket totals, and the reset date when there is a recommendation)
 - `sensor.au_grocery_provider_status` (`ok` / `degraded` / `cached`, with compact per-store status attributes)
 
 ### Services
 - `au_grocery_compare.refresh_prices` — Optional `force: true` to bypass fresh cache.
 - `au_grocery_compare.clear_bought` — Optional `store: woolworths | coles | aldi`; preserves pinned SKUs.
 - `au_grocery_compare.pin_product` — Pin `{query, retailer, product_id}` permanently across trips.
+- `au_grocery_compare.mark_monthly_discount_used` — Record voucher use in the current period. Pass `retailer` (`woolworths`, `coles`, or `aldi`), optional `used: false` to undo, and optional `entry_id` to target a single list.
 
 ---
 

@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.1.2";
+const CARD_VERSION = "0.2.0";
 
 const STORE_META = {
   woolworths: {
@@ -63,7 +63,31 @@ export function itemEffectiveStore(item) {
   return item.selected_store || null;
 }
 
-export function computeShopProgress(items, storeFilter = "all") {
+function effectivePackPrice(candidate, voucherRate = 0) {
+  return Number(candidate.effective_price_aud ?? candidate.price_aud) * (1 - voucherRate);
+}
+
+function unitPriceText(candidate, voucherRate = 0) {
+  if ((candidate.applied_discount_pct > 0 || voucherRate > 0) &&
+      candidate.effective_unit_price_aud != null && candidate.unit_measure) {
+    return `${formatAud(candidate.effective_unit_price_aud * (1 - voucherRate))} / ${candidate.unit_measure}`;
+  }
+  return candidate.unit_price_display || "";
+}
+
+function priceMarkup(candidate, quantity = 1, voucherRate = 0, showWas = false) {
+  if (!candidate) return "—";
+  const pack = effectivePackPrice(candidate, voucherRate);
+  const alwaysOn = Number(candidate.applied_discount_pct || 0);
+  const hasDiscount = alwaysOn > 0 || voucherRate > 0;
+  const pct = Math.round((alwaysOn + (100 - alwaysOn) * voucherRate) * 10) / 10;
+  const reference = hasDiscount ? candidate.price_aud : showWas ? candidate.was_price_aud : null;
+  return `${formatAud(pack * quantity)}${hasDiscount
+    ? ` <span class="discount-pill" title="Estimated effective discount">−${pct || "&lt;0.1"}%</span>` : ""}${reference != null
+    ? ` <span class="was-price" title="${hasDiscount ? "Shelf price" : "Previous price"}">${formatAud(reference * quantity)}</span>` : ""}`;
+}
+
+export function computeShopProgress(items, storeFilter = "all", tripRates = {}) {
   let boughtCount = 0;
   let totalCount = 0;
   let boughtMatchedCount = 0;
@@ -80,7 +104,7 @@ export function computeShopProgress(items, storeFilter = "all") {
     totalCount += 1;
     const qty = Math.max(1, Number(item.quantity || 1));
     const cand = store && item.matches ? item.matches[store] : null;
-    const lineTotal = cand ? Number(cand.price_aud || 0) * qty : 0;
+    const lineTotal = cand ? effectivePackPrice(cand, tripRates[store]) * qty : 0;
 
     if (item.bought) {
       boughtCount += 1;
@@ -108,12 +132,12 @@ export function computeShopProgress(items, storeFilter = "all") {
   };
 }
 
-export function computeRunnerUpDelta(item, winningStore, enabledStores) {
+export function computeRunnerUpDelta(item, winningStore, enabledStores, rates = {}) {
   if (!item || !winningStore || !item.matches || !item.matches[winningStore]) {
     return null;
   }
   const qty = Math.max(1, Number(item.quantity || 1));
-  const winTotal = Number(item.matches[winningStore].price_aud) * qty;
+  const winTotal = effectivePackPrice(item.matches[winningStore], rates[winningStore]) * qty;
 
   let runnerUp = null;
   let runnerTotal = Infinity;
@@ -121,7 +145,7 @@ export function computeRunnerUpDelta(item, winningStore, enabledStores) {
     if (store === winningStore) continue;
     const cand = item.matches[store];
     if (!cand) continue;
-    const total = Number(cand.price_aud) * qty;
+    const total = effectivePackPrice(cand, rates[store]) * qty;
     if (total < runnerTotal) {
       runnerTotal = total;
       runnerUp = store;
@@ -334,6 +358,18 @@ class AuGroceryCompareCard extends HTMLElement {
       });
     }
 
+    for (const button of root.querySelectorAll("[data-voucher-action]")) {
+      button.addEventListener("click", () => {
+        const { voucherAction, retailer, nextValue } = button.dataset;
+        const value = nextValue === "true";
+        if (voucherAction === "apply") {
+          this._callWs("au_grocery_compare/set_monthly_discount_trip", { retailer, apply: value });
+        } else {
+          this._callWs("au_grocery_compare/mark_monthly_discount_used", { retailer, used: value });
+        }
+      });
+    }
+
     for (const tabBtn of root.querySelectorAll("[data-tab]")) {
       tabBtn.addEventListener("click", () => {
         this._activeTab = tabBtn.dataset.tab;
@@ -471,12 +507,67 @@ class AuGroceryCompareCard extends HTMLElement {
       `;
     }).join("");
 
+    const vouchers = Object.entries(state.summary?.monthly_opportunities || {}).map(([id, voucher]) => `
+      <div class="health-row">
+        <div class="health-left">
+          <strong>${STORE_META[id].label} ${Number(voucher.discount_pct)}% voucher</strong>
+          <span class="voucher-detail">
+            ${voucher.used_this_period ? "Used" : voucher.applied_for_trip ? "Applied for this trip" : "Available"}
+            · Resets ${escapeHtml(voucher.resets_on)}
+          </span>
+        </div>
+        <div class="voucher-actions">${this._renderVoucherButtons(id, voucher)}</div>
+      </div>
+    `).join("");
+
     return `
       <div class="health-popover">
         <div class="health-title">Provider Health · Postcode ${escapeHtml(state.postcode)}</div>
         ${rows}
+        ${vouchers}
       </div>
     `;
+  }
+
+  _renderVoucherButtons(retailer, voucher) {
+    const applied = Boolean(voucher.applied_for_trip);
+    return `${voucher.used_this_period ? "" : `
+      <button type="button" class="voucher-btn" data-voucher-action="apply"
+        data-retailer="${escapeHtml(retailer)}" data-next-value="${!applied}"
+        aria-pressed="${applied}" aria-label="Apply for this trip">${applied ? "Remove from trip" : "Apply for this trip"}</button>`}
+      <button type="button" class="voucher-btn" data-voucher-action="used"
+        data-retailer="${escapeHtml(retailer)}" data-next-value="${!voucher.used_this_period}">
+        ${voucher.used_this_period ? "Undo used" : "Mark used"}
+      </button>`;
+  }
+
+  _renderMonthlyOpportunity(state) {
+    const summary = state.summary || {};
+    const opportunities = summary.monthly_opportunities || {};
+    const retailer = summary.recommended_retailer;
+    const voucher = opportunities[retailer];
+    if (voucher?.recommended) {
+      const store = STORE_META[retailer];
+      const beatsSplit = Number(voucher.beats_split_by_aud);
+      const matchedAll = voucher.matched_items === summary.total_active_items;
+      const comparison = beatsSplit === 0 ? "same price as splitting"
+        : `${formatAud(Math.abs(beatsSplit))} ${beatsSplit > 0 ? "cheaper" : "more"} than splitting`;
+      return `<div class="voucher-banner">
+        <div><strong>Big-list opportunity</strong> · Use ${store.label} ${Number(voucher.discount_pct)}% monthly voucher
+          and save ${formatAud(voucher.estimated_savings_aud)}.
+          <span class="voucher-detail">${matchedAll ? `All at ${store.label}` : "For matched items"} · ${comparison}</span>
+        </div>
+        <div class="voucher-actions">${this._renderVoucherButtons(retailer, voucher)}</div>
+      </div>`;
+    }
+
+    const hold = Object.entries(opportunities).find(([, offer]) =>
+      offer.below_threshold && !offer.applied_for_trip && !offer.used_this_period
+    );
+    if (!hold || !summary.total_active_items) return "";
+    const [id, offer] = hold;
+    return `<div class="voucher-hint">Save ${STORE_META[id].label} ${Number(offer.discount_pct)}% monthly voucher
+      for a ${formatAud(offer.min_basket_aud).replace(/\.00$/, "")}+ shop</div>`;
   }
 
   _renderSummaryStrip(state) {
@@ -502,12 +593,18 @@ class AuGroceryCompareCard extends HTMLElement {
     const bestSingle = summary.best_single_store
       ? STORE_META[summary.best_single_store]?.short || summary.best_single_store
       : null;
+    const bestSingleTotal = summary.store_totals_aud?.[summary.best_single_store];
+    const singleStoreSavings = summary.best_single_store_complete && bestSingleTotal != null
+      ? Number(summary.split_total_aud) - Number(bestSingleTotal)
+      : 0;
 
     let savingsBadge;
     if (activeCount === 0) {
       savingsBadge = `<span class="save-pill save-neutral">List empty</span>`;
     } else if (!hasAnyMatch) {
       savingsBadge = `<span class="save-pill save-neutral">No prices matched</span>`;
+    } else if (singleStoreSavings > 0.009) {
+      savingsBadge = `<span class="save-pill">Save ${formatAud(singleStoreSavings)} all at ${escapeHtml(bestSingle)}</span>`;
     } else if (savings !== null && savings > 0.009) {
       savingsBadge = `<span class="save-pill">Save ${formatAud(savings)}${
         bestSingle ? ` vs ${escapeHtml(bestSingle)}` : ""
@@ -577,7 +674,8 @@ class AuGroceryCompareCard extends HTMLElement {
       })
       .join("");
 
-    const progress = computeShopProgress(items, this._storeFilter);
+    const tripRates = state.summary?.trip_discount_rates || {};
+    const progress = computeShopProgress(items, this._storeFilter, tripRates);
     const pct = progress.totalCount > 0 ? Math.round((progress.boughtCount / progress.totalCount) * 100) : 0;
     const trolleyText =
       progress.boughtCount > 0 && progress.boughtMatchedCount === 0
@@ -596,7 +694,7 @@ class AuGroceryCompareCard extends HTMLElement {
     const bought = filtered.filter((i) => i.bought);
 
     const remainingHtml = remaining.length
-      ? remaining.map((item) => this._renderShopRow(item, false, enabled)).join("")
+      ? remaining.map((item) => this._renderShopRow(item, false, enabled, tripRates)).join("")
       : `<div class="empty-state">${
           items.length === 0
             ? "Add your first grocery item above to compare Woolworths, Coles, and ALDI prices."
@@ -617,7 +715,7 @@ class AuGroceryCompareCard extends HTMLElement {
           ${
             this._boughtExpanded
               ? `<div class="in-basket-list">${bought
-                  .map((item) => this._renderShopRow(item, true, enabled))
+                  .map((item) => this._renderShopRow(item, true, enabled, tripRates))
                   .join("")}</div>`
               : ""
           }
@@ -641,12 +739,14 @@ class AuGroceryCompareCard extends HTMLElement {
     `;
   }
 
-  _renderShopRow(item, isBought, enabled) {
+  _renderShopRow(item, isBought, enabled, tripRates) {
     const store = itemEffectiveStore(item);
     const meta = store ? STORE_META[store] : null;
     const cand = store && item.matches ? item.matches[store] : null;
     const qty = Math.max(1, Number(item.quantity || 1));
-    const linePrice = cand ? formatAud(Number(cand.price_aud) * qty) : "—";
+    const voucherRate = tripRates[store] || 0;
+    const linePrice = priceMarkup(cand, qty, voucherRate);
+    const unitText = cand ? unitPriceText(cand, voucherRate) : "";
     const special = getSpecialLabel(cand);
     const isPinned = store && item.pinned && item.pinned[store];
     const swapStore = store || enabled[0] || "woolworths";
@@ -679,7 +779,7 @@ class AuGroceryCompareCard extends HTMLElement {
             ${
               cand
                 ? `${escapeHtml(cand.name)}${
-                    cand.unit_price_display ? ` · ${escapeHtml(cand.unit_price_display)}` : ""
+                    unitText ? ` · ${escapeHtml(unitText)}` : ""
                   }${cand.source === "cache" ? " · Cached" : ""}`
                 : "No live match yet — tap swap or refresh"
             }
@@ -717,6 +817,7 @@ class AuGroceryCompareCard extends HTMLElement {
   _renderByStoreView(state) {
     const activeItems = (state.items || []).filter((i) => !i.bought);
     const enabled = state.enabled_stores || ALL_STORE_IDS;
+    const tripRates = state.summary?.trip_discount_rates || {};
 
     if (!activeItems.length) {
       return `<div class="empty-state">No active items to plan. Add groceries above to group them by cheapest store.</div>`;
@@ -745,14 +846,15 @@ class AuGroceryCompareCard extends HTMLElement {
 
       const subtotal = list.reduce((acc, item) => {
         const cand = !isUnmatched && item.matches ? item.matches[bucketId] : null;
-        return acc + (cand ? Number(cand.price_aud) * Math.max(1, Number(item.quantity || 1)) : 0);
+        return acc + (cand ? effectivePackPrice(cand, tripRates[bucketId]) * Math.max(1, Number(item.quantity || 1)) : 0);
       }, 0);
 
       const rowsHtml = list
         .map((item) => {
           const cand = !isUnmatched && item.matches ? item.matches[bucketId] : null;
           const qty = Math.max(1, Number(item.quantity || 1));
-          const delta = !isUnmatched ? computeRunnerUpDelta(item, bucketId, enabled) : null;
+          const delta = !isUnmatched ? computeRunnerUpDelta(item, bucketId, enabled, tripRates) : null;
+          const unitText = cand ? unitPriceText(cand, tripRates[bucketId]) : "";
           const deltaHtml =
             delta && delta.diffAud > 0
               ? `<span class="delta-chip">−${formatAud(delta.diffAud)} vs ${escapeHtml(
@@ -777,7 +879,7 @@ class AuGroceryCompareCard extends HTMLElement {
                   data-override-uid="${escapeHtml(item.uid)}"
                   data-override-store="${sid}"
                   ${!hasMatch && !isCurrent ? 'title="No online match yet"' : ""}
-                >${sMeta.short}${hasMatch ? ` ${formatAud(item.matches[sid].price_aud * qty)}` : ""}</button>
+                >${sMeta.short}${hasMatch ? ` ${formatAud(effectivePackPrice(item.matches[sid], tripRates[sid]) * qty)}` : ""}</button>
               `;
             })
             .join("");
@@ -796,13 +898,13 @@ class AuGroceryCompareCard extends HTMLElement {
                   <div class="row-sub">${
                     cand
                       ? `${escapeHtml(cand.name)}${
-                          cand.unit_price_display ? ` · ${escapeHtml(cand.unit_price_display)}` : ""
+                          unitText ? ` · ${escapeHtml(unitText)}` : ""
                         }`
                       : "Not matched online"
                   }</div>
                 </div>
                 <div class="plan-price-col">
-                  <div class="row-price">${cand ? formatAud(cand.price_aud * qty) : "—"}</div>
+                  <div class="row-price">${priceMarkup(cand, qty, tripRates[bucketId])}</div>
                   ${deltaHtml}
                 </div>
               </div>
@@ -837,6 +939,8 @@ class AuGroceryCompareCard extends HTMLElement {
   _renderCompareView(state) {
     const activeItems = (state.items || []).filter((i) => !i.bought);
     const enabled = state.enabled_stores || ALL_STORE_IDS;
+    const rates = state.summary?.single_store_discount_rates || {};
+    const winnerLabel = Object.keys(rates).length ? "Planned" : "Best";
 
     if (!activeItems.length) {
       return `<div class="empty-state">Add items to compare side-by-side prices across Woolworths, Coles, and ALDI.</div>`;
@@ -881,19 +985,14 @@ class AuGroceryCompareCard extends HTMLElement {
                   ${isPinned ? `<span class="pin-badge">PIN</span>` : ""}
                 </div>
                 <div class="cell-price">
-                  ${formatAud(cand.price_aud)}
-                  ${
-                    cand.was_price_aud
-                      ? `<span class="was-price">${formatAud(cand.was_price_aud)}</span>`
-                      : ""
-                  }
+                  ${priceMarkup(cand, 1, rates[storeId], true)}
                 </div>
-                <div class="cell-unit">${escapeHtml(cand.unit_price_display || cand.pack_size_text || "")}</div>
+                <div class="cell-unit">${escapeHtml(unitPriceText(cand, rates[storeId]) || cand.pack_size_text || "")}</div>
                 <div class="cell-name">${escapeHtml(cand.name)}</div>
                 <div class="cell-badges">
                   ${special ? `<span class="special-badge">${special}</span>` : ""}
                   ${cand.source === "cache" ? `<span class="cache-badge">Cached</span>` : ""}
-                  ${isWin ? `<span class="win-badge">Best</span>` : ""}
+                  ${isWin ? `<span class="win-badge">${winnerLabel}</span>` : ""}
                 </div>
               </button>
             `;
@@ -944,9 +1043,8 @@ class AuGroceryCompareCard extends HTMLElement {
                 <div class="cand-info">
                   <div class="cand-name">${escapeHtml(cand.name)}</div>
                   <div class="cand-meta">
-                    <strong>${formatAud(cand.price_aud)}</strong>
-                    ${cand.was_price_aud ? `<span class="was-price">${formatAud(cand.was_price_aud)}</span>` : ""}
-                    ${cand.unit_price_display ? `· ${escapeHtml(cand.unit_price_display)}` : ""}
+                    <strong>${priceMarkup(cand, 1, 0, true)}</strong>
+                    ${unitPriceText(cand) ? `· ${escapeHtml(unitPriceText(cand))}` : ""}
                     ${cand.pack_size_text ? `· ${escapeHtml(cand.pack_size_text)}` : ""}
                   </div>
                   <div class="cand-tags">
@@ -1203,6 +1301,34 @@ class AuGroceryCompareCard extends HTMLElement {
         @media (max-width: 560px) {
           .summary-strip { grid-template-columns: 1fr; }
         }
+        .voucher-banner, .voucher-hint {
+          margin-bottom: 14px;
+          font-size: 0.88rem;
+        }
+        .voucher-banner {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          border: 1px solid var(--divider-color);
+          border-radius: 12px;
+          background: var(--secondary-background-color);
+          padding: 9px 12px;
+        }
+        .voucher-detail, .voucher-hint { color: var(--secondary-text-color); }
+        .voucher-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+        .voucher-btn, .discount-pill {
+          color: var(--primary-text-color);
+          background: var(--card-background-color);
+          border: 1px solid var(--divider-color);
+          border-radius: 999px;
+          font-family: inherit;
+          font-weight: 600;
+        }
+        .voucher-btn { cursor: pointer; min-height: 34px; padding: 3px 10px; }
+        .voucher-btn[aria-pressed="true"] { border-color: var(--primary-color); }
+        .discount-pill { padding: 1px 5px; font-size: 0.72rem; white-space: nowrap; }
         .split-hero {
           background: linear-gradient(135deg, rgba(23, 136, 65, 0.14), rgba(0, 70, 173, 0.12));
           border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
@@ -1893,6 +2019,7 @@ class AuGroceryCompareCard extends HTMLElement {
         ${this._errorMessage ? `<div class="error-banner">${escapeHtml(this._errorMessage)}</div>` : ""}
         ${state ? this._renderProviderPopover(state) : ""}
         ${state ? this._renderSummaryStrip(state) : ""}
+        ${state ? this._renderMonthlyOpportunity(state) : ""}
 
         <div class="tabs" role="tablist">
           <button type="button" class="tab-btn ${this._activeTab === "shop" ? "active" : ""}" data-tab="shop">Shop</button>

@@ -10,9 +10,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
 
 from .const import (
     BYO_MODE_FALLBACK,
@@ -35,6 +38,7 @@ from .const import (
     CONF_POSTCODE,
     CONF_RANKING_MODE,
     CONF_STALE_FALLBACK_DAYS,
+    CONF_STORE_DISCOUNTS,
     CONF_THROTTLE_SECONDS,
     DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
@@ -60,9 +64,12 @@ from .models import (
     ALL_RETAILERS,
     BasketSummary,
     GroceryItem,
+    MonthlyVoucher,
     ProductCandidate,
     ProviderHealth,
     RetailerId,
+    StoreDiscount,
+    monthly_period,
 )
 from .optimizer import optimize_basket
 from .providers import (
@@ -106,6 +113,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         self._debounce_handle: asyncio.TimerHandle | None = None
         self._pending_lookup_uids: set[str] = set()
         self._lookup_lock = asyncio.Lock()
+        self._voucher_lock = asyncio.Lock()
+        self._unsub_midnight: Callable[[], None] | None = None
 
         self._throttlers: dict[RetailerId, RetailerThrottler] = {}
         self._rebuild_throttlers()
@@ -152,6 +161,16 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
     def ranking_mode(self) -> str:
         """Configured comparison metric ('unit_price' or 'pack_price')."""
         return str(self._get_opt(CONF_RANKING_MODE, DEFAULT_RANKING_MODE))
+
+    @property
+    def store_discounts(self) -> dict[RetailerId, StoreDiscount]:
+        """Return discount options, with discounts disabled for older entries."""
+        configured = self.entry.options.get(CONF_STORE_DISCOUNTS, {})
+        return {
+            retailer: StoreDiscount(**configured[retailer])
+            for retailer in self.enabled_stores
+            if retailer in configured
+        }
 
     @property
     def cache_ttl_hours(self) -> int:
@@ -288,12 +307,28 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 )
         self._recompute_summary()
         self.async_set_updated_data(self.summary)
+        if any(discount.monthly_discount_pct > 0 for discount in self.store_discounts.values()):
+            self._unsub_midnight = async_track_time_change(
+                self.hass, self._async_check_monthly_reset, hour=0, minute=0, second=0
+            )
 
     async def async_shutdown_cleanup(self) -> None:
-        """Cancel any pending debounce timers on integration unload."""
+        """Cancel timers on integration unload."""
         if self._debounce_handle is not None:
             self._debounce_handle.cancel()
             self._debounce_handle = None
+        if self._unsub_midnight is not None:
+            self._unsub_midnight()
+            self._unsub_midnight = None
+
+    @callback
+    def _async_check_monthly_reset(self, now: datetime) -> None:
+        """Publish renewed availability at local midnight on a configured reset day."""
+        if any(
+            opportunity.voucher.resets_on <= now.date().isoformat()
+            for opportunity in self.summary.monthly_opportunities.values()
+        ):
+            self._broadcast_update()
 
     async def _async_update_data(self) -> BasketSummary:
         """Periodic background refresh honoring cache TTL."""
@@ -323,13 +358,31 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                     _LOGGER.exception("Failed notifying WebSocket listener")
 
     def _recompute_summary(self) -> None:
+        discounts = self.store_discounts
+        today = dt_util.now().date()
+        vouchers = {}
+        for retailer, discount in discounts.items():
+            if discount.monthly_discount_pct <= 0:
+                continue
+            period, resets_on = monthly_period(today, discount.reset_day)
+            used_period, applied_period = self.store.monthly_voucher(retailer)
+            used = used_period == period
+            vouchers[retailer] = MonthlyVoucher(
+                used, not used and applied_period == period, resets_on
+            )
+
+        items = self.store.items
         picks, summary = optimize_basket(
-            self.store.items,
+            items,
             self.enabled_stores,
             ranking_mode=self.ranking_mode,
+            discounts=discounts,
+            vouchers=vouchers,
         )
-        for item in self.store.items:
-            if not item.bought and not item.manual_store_override:
+        for item in items:
+            if item.bought and item.bought_store is None:
+                item.bought_store = picks[item.uid]
+            elif not item.bought and not item.manual_store_override:
                 item.selected_store = picks.get(item.uid)
         self.summary = summary
 
@@ -348,6 +401,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     def get_frontend_payload(self) -> dict[str, Any]:
         """Build sanitized state payload for WebSocket subscribers (zero credentials)."""
+        discounts = self.store_discounts
         return {
             "entry_id": self.entry.entry_id,
             "list_name": self.list_name,
@@ -359,9 +413,43 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             "external_routing": self.external_routing,
             "overall_provider_status": self.overall_provider_status,
             "provider_health": {str(r): self.provider_health[r].to_dict() for r in ALL_RETAILERS},
-            "items": [item.to_dict() for item in self.store.items],
+            "items": [item.to_dict(discounts) for item in self.store.items],
             "summary": self.summary.to_dict(),
         }
+
+    async def async_set_monthly_voucher(
+        self, retailer: str, *, apply: bool | None = None, used: bool | None = None
+    ) -> None:
+        """Apply the voucher to a trip or record its use in the current period."""
+        store = RetailerId(retailer)
+        discount = self.store_discounts.get(store)
+        if discount is None or discount.monthly_discount_pct <= 0:
+            raise HomeAssistantError("This store has no monthly voucher configured")
+
+        async with self._voucher_lock:
+            period, _ = monthly_period(dt_util.now().date(), discount.reset_day)
+            previous_used, previous_applied = self.store.monthly_voucher(store)
+            used_period, applied_period = previous_used, previous_applied
+            if used is True:
+                used_period, applied_period = period, None
+            elif used is False and used_period == period:
+                used_period = None
+            if apply is True and used_period == period:
+                raise HomeAssistantError("This month's voucher has already been used")
+            if apply is not None:
+                applied_period = period if apply else None
+
+            self.store.set_monthly_voucher(
+                store, used_period=used_period, applied_for_trip=applied_period
+            )
+            try:
+                await self.store.async_save()
+            except Exception:
+                self.store.set_monthly_voucher(
+                    store, used_period=previous_used, applied_for_trip=previous_applied
+                )
+                raise
+            self._broadcast_update()
 
     def _schedule_debounced_lookup(self, uid: str) -> None:
         """Debounce live lookups when adding/renaming items quickly."""
