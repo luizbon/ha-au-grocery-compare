@@ -19,6 +19,24 @@ APIFY_RUN_SYNC_URL = "https://api.apify.com/v2/acts/{actor_slug}/run-sync-get-da
 # Accepts "owner~actor-name", "owner/actor-name" (normalized to "~"), or raw Apify alphanumeric actor ID
 _ACTOR_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}[~/][A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _ACTOR_RAW_ID_RE = re.compile(r"^[A-Za-z0-9]{10,32}$")
+MAX_BATCH_ITEMS = 200
+_PROMO_TEXT_KEYS = (
+    "promo_text",
+    "promotionText",
+    "specialText",
+    "offerDescription",
+    "multiBuy",
+    "promotion",
+    "badge",
+)
+_PROMO_END_KEYS = (
+    "promo_ends_at",
+    "specialEndDate",
+    "promotionEndDate",
+    "offerEndDate",
+    "saleEndDate",
+    "endDate",
+)
 _DOLLAR_RE = re.compile(r"\$\s*(\d+(?:\.\d+)?)")
 
 _RETAILER_ALIASES: dict[str, RetailerId] = {
@@ -60,6 +78,14 @@ def _parse_float(value: Any) -> float | None:
         return None
 
 
+def _first_text(item: dict[str, Any], keys: tuple[str, ...]) -> str:
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
 def _parse_retailer(value: Any) -> RetailerId | None:
     if not value:
         return None
@@ -90,6 +116,11 @@ class ApifyProvider:
 
     async def search(self, query: str, postcode: str, limit: int) -> ProviderResult:
         """Run the configured Apify actor synchronously and normalize dataset items."""
+        return await self.search_terms([query], postcode, limit)
+
+    async def search_terms(self, terms: list[str], postcode: str, limit: int) -> ProviderResult:
+        """Run ONE actor run for several search terms (a single billed run)."""
+        query = terms[0]
         if not self._actor_slug:
             return ProviderResult(
                 retailer=self.retailer,
@@ -112,6 +143,7 @@ class ApifyProvider:
 
         url = APIFY_RUN_SYNC_URL.format(actor_slug=self._actor_slug)
         max_items = max(5, min(limit * 2, 24))
+        max_items = min(max_items * len(terms), MAX_BATCH_ITEMS)
         params = {
             "format": "json",
             "timeout": str(int(self._timeout)),
@@ -124,7 +156,7 @@ class ApifyProvider:
             "Accept": "application/json",
         }
         actor_input = {
-            "searchTerms": [query],
+            "searchTerms": list(terms),
             "query": query,
             "search": query,
             "stores": [str(self.retailer)],
@@ -207,7 +239,7 @@ class ApifyProvider:
             )
 
         now_iso = datetime.now(UTC).isoformat()
-        candidates = self._parse_dataset(payload, now_iso, limit)
+        candidates = self._parse_dataset(payload, now_iso, max(limit, max_items // 2))
         return ProviderResult(
             retailer=self.retailer,
             status="ok",
@@ -380,6 +412,8 @@ class ApifyProvider:
                     image_url=str(image_url) if image_url else None,
                     product_url=str(product_url) if product_url else None,
                     source="apify",
+                    promo_text=_first_text(item, _PROMO_TEXT_KEYS),
+                    promo_ends_at=_first_text(item, _PROMO_END_KEYS) or None,
                     fetched_at=str(item.get("fetched_at") or item.get("scrapedAt") or fetched_at),
                 )
             )

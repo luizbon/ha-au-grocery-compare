@@ -250,6 +250,7 @@ async def test_options_flow_holds_backend_settings_only_and_keeps_store_options(
         CONF_APIFY_ACTOR_ID,
         CONF_BYO_URL,
         CONF_BYO_TOKEN,
+        "monitor",
     }
     result = await hass.config_entries.options.async_configure(form["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -272,4 +273,70 @@ def test_options_translations_match_the_single_step(filename: str) -> None:
         "byo_url",
         "byo_token",
     }
-    assert set(options["error"]) == {"invalid_apify_actor", "missing_api_token", "invalid_byo_url"}
+    assert set(options["step"]["init"]["sections"]["monitor"]["data"]) == {
+        "monitor_check_time",
+        "monitor_check_days",
+        "deals_min_discount_pct",
+        "deals_monthly_run_cap",
+        "history_retention_months",
+        "deals_notify_service",
+        "deals_renotify",
+    }
+    assert set(options["error"]) == {
+        "invalid_apify_actor",
+        "missing_api_token",
+        "invalid_byo_url",
+        "invalid_notify_service",
+    }
+
+
+async def test_options_flow_monitor_section_defaults_validation_and_save(
+    hass: HomeAssistant,
+) -> None:
+    """Monitor settings default sensibly, validate the notify service and persist."""
+    entry = MockConfigEntry(domain=DOMAIN, version=1, data={}, options={})
+    entry.add_to_hass(hass)
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    base = {
+        "cache_ttl_hours": 12,
+        "max_candidates": 5,
+        "throttle_seconds": 1.5,
+        "external_provider_mode": "disabled",
+        "external_routing": "woolworths_only",
+        "external_timeout_seconds": 35,
+    }
+
+    defaults = await hass.config_entries.options.async_configure(form["flow_id"], dict(base))
+    assert defaults["type"] is FlowResultType.CREATE_ENTRY
+    assert defaults["data"]["monitor_check_time"] == "06:00:00"
+    assert defaults["data"]["deals_min_discount_pct"] == 50
+    assert defaults["data"]["deals_monthly_run_cap"] == 60
+    assert defaults["data"]["history_retention_months"] == 12
+    assert defaults["data"]["deals_notify_service"] == ""
+    assert defaults["data"]["deals_renotify"] is False
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    bad = await hass.config_entries.options.async_configure(
+        form["flow_id"], {**base, "monitor": {"deals_notify_service": "notify"}}
+    )
+    assert bad["errors"] == {"monitor": "invalid_notify_service"}
+
+    saved = await hass.config_entries.options.async_configure(
+        form["flow_id"],
+        {
+            **base,
+            "monitor": {
+                "monitor_check_time": "07:30:00",
+                "monitor_check_days": 2,
+                "deals_min_discount_pct": 30,
+                "deals_monthly_run_cap": 10,
+                "history_retention_months": 6,
+                "deals_notify_service": "notify.mobile_app_owner",
+                "deals_renotify": True,
+            },
+        },
+    )
+    assert saved["data"]["monitor_check_time"] == "07:30:00"
+    assert saved["data"]["monitor_check_days"] == 2
+    assert saved["data"]["deals_notify_service"] == "notify.mobile_app_owner"
+    assert saved["data"]["deals_renotify"] is True

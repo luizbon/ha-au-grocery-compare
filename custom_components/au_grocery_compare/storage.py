@@ -10,6 +10,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .const import DEFAULT_MAX_CACHE_ENTRIES, DOMAIN, STORAGE_VERSION
+from .deals import WatchEntry, WatchState
+from .history import PriceHistory
 from .models import GroceryItem, PinnedMatch, ProductCandidate, RetailerId
 
 
@@ -32,6 +34,40 @@ class GroceryStore:
         self._pins: dict[str, PinnedMatch] = {}
         self._cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._monthly_vouchers: dict[str, dict[str, str]] = {}
+        self._watches: dict[str, WatchEntry] = {}
+        self._watch_states: dict[str, WatchState] = {}
+        self.history = PriceHistory()
+        self.monitor_state: dict[str, Any] = {}
+
+    @property
+    def watches(self) -> list[WatchEntry]:
+        """Return all watched products in insertion order."""
+        return list(self._watches.values())
+
+    def get_watch(self, watch_id: str) -> WatchEntry | None:
+        """Return a watch by id."""
+        return self._watches.get(watch_id)
+
+    def add_watch(self, watch: WatchEntry) -> WatchEntry:
+        """Add a watch, returning the existing one when it is a duplicate."""
+        for existing in self._watches.values():
+            if existing.key == watch.key:
+                return existing
+        self._watches[watch.watch_id] = watch
+        return watch
+
+    def remove_watch(self, watch_id: str) -> bool:
+        """Remove a watch and its state."""
+        self._watch_states.pop(watch_id, None)
+        return self._watches.pop(watch_id, None) is not None
+
+    def watch_state(self, watch_id: str) -> WatchState:
+        """Return the latest state of a watch (empty when never checked)."""
+        return self._watch_states.setdefault(watch_id, WatchState())
+
+    def set_watch_state(self, watch_id: str, state: WatchState) -> None:
+        """Store the latest state of a watch."""
+        self._watch_states[watch_id] = state
 
     @property
     def items(self) -> list[GroceryItem]:
@@ -65,6 +101,21 @@ class GroceryStore:
                 self._cache[key] = entry
         self._evict_if_needed()
         self._monthly_vouchers = raw.get("monthly_vouchers", {})
+        self._load_deals(raw)
+
+    def _load_deals(self, raw: dict[str, Any]) -> None:
+        """Load the watch list, its states, price history and monitor bookkeeping."""
+        self._watches = {}
+        for watch_data in raw.get("watches", []):
+            watch = WatchEntry.from_dict(watch_data)
+            self._watches[watch.watch_id] = watch
+        self._watch_states = {
+            watch_id: WatchState.from_dict(state)
+            for watch_id, state in raw.get("watch_states", {}).items()
+            if watch_id in self._watches
+        }
+        self.history = PriceHistory.from_dict(raw.get("price_history"))
+        self.monitor_state = dict(raw.get("monitor_state", {}))
 
     async def async_save(self) -> None:
         """Persist items, pinned matches, and bounded price cache."""
@@ -75,6 +126,10 @@ class GroceryStore:
             "monthly_vouchers": {
                 store: state.copy() for store, state in self._monthly_vouchers.items()
             },
+            "watches": [watch.to_dict() for watch in self._watches.values()],
+            "watch_states": {k: v.to_dict() for k, v in self._watch_states.items()},
+            "price_history": self.history.to_dict(),
+            "monitor_state": dict(self.monitor_state),
         }
         await self._store.async_save(payload)
 

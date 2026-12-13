@@ -31,13 +31,28 @@
           "apify_actor_id": "Apify Actor ID (owner~actor-name)",
           "byo_url": "Custom REST endpoint URL (http:// or https://)",
           "byo_token": "Apify / Custom REST API token (leave blank to keep existing)"
+        },
+        "sections": {
+          "monitor": {
+            "name": "Deals & price history",
+            "data": {
+              "monitor_check_time": "Daily check time",
+              "monitor_check_days": "Check every (days)",
+              "deals_min_discount_pct": "Minimum discount for a deal (%)",
+              "deals_monthly_run_cap": "Monthly Apify run cap",
+              "history_retention_months": "Price history kept (months)",
+              "deals_notify_service": "Notify service (for example notify.mobile_app_phone)",
+              "deals_renotify": "Notify again while a deal stays on"
+            }
+          }
         }
       }
     },
     "error": {
       "invalid_apify_actor": "Enter a valid Apify actor ID such as serenido~au-supermarket-prices.",
       "missing_api_token": "Enter your Apify API token (kept masked and sent only via Authorization Bearer header).",
-      "invalid_byo_url": "Enter a valid http:// or https:// URL when Custom REST mode is enabled."
+      "invalid_byo_url": "Enter a valid http:// or https:// URL when Custom REST mode is enabled.",
+      "invalid_notify_service": "Enter a notify service such as notify.mobile_app_phone."
     }
   }
 }

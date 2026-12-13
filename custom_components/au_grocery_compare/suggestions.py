@@ -72,6 +72,10 @@ class SuggestionSearch:
         """Return a product previously sent to a card, so clients never supply prices."""
         return self._offered.get((retailer, product_id))
 
+    def offer(self, candidate: ProductCandidate) -> None:
+        """Make a product the card can add to the list (a watched deal)."""
+        _remember(self._offered, (candidate.retailer, candidate.product_id), candidate)
+
     def get_fresh_candidates(
         self, store: RetailerId, normalized: str
     ) -> list[ProductCandidate] | None:

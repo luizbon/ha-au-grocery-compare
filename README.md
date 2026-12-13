@@ -34,6 +34,7 @@ One Home Assistant Marketplace (formerly HACS) install gives you **both** the cu
 - **Basket Optimizer & Sensors:** Computes split-store total, Woolworths/Coles/ALDI single-store totals (with coverage counts), potential savings, and per-store trolley progress.
 - **Store Options on the Card:** A ⚙ pop-up sheet for supermarkets, postcode, ranking, discounts and monthly vouchers.
 - **Lookup As You Type:** Relevance-ranked, store-balanced product suggestions from ALDI and Coles under the quick-add box (with keyboard navigation and an explicit free-text compare option); never uses Apify credits.
+- **Deals Watch List & Price History:** Tap ☆ on a search result or a list item to watch it. A daily check finds half-price and other deals (was/now, percent off, multi-buy), shows them under **Deals now** with a one-tap **Add**, and builds a price history shown when an item comes back to the list. See [Deals & Price History](#deals--price-history).
 - **Swap & Pin Across Trips:** Tap any store cell or Shop row comparison hint to open the multi-store **Swap & Pin** sheet, switch between Woolworths, Coles, and ALDI tabs, and either **"Use this trip"** or **"Pin for future lists"**. Clearing bought items after checkout preserves your pinned brand preferences.
 - **Automatic Light & Dark Theme:** Styled with native Home Assistant CSS theme tokens plus Woolworths green, Coles red, and ALDI blue accents.
 
@@ -87,7 +88,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.3.2` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.4.0` as a JavaScript module resource.)*
 
 ---
 
@@ -116,6 +117,32 @@ Type at least three characters in the quick-add box and, after a short pause, re
 - Results are cached for the price cache TTL and requests are throttled per retailer. A store that blocks or rate-limits is left alone for a minute while the other still answers.
 
 Tapping a suggestion then runs the normal lookup for the new item, which uses your external provider for the stores it is routed to, exactly as adding typed text does.
+
+## Deals & Price History
+
+**Watch.** Tap ☆ on a suggestion while typing, or on a shopping list row, to watch that product at that store. Tap ★ (or ✕ under **Watching**) to stop. A watch is a specific product, or its search term; both are saved in Home Assistant storage and carry no secrets.
+
+**Deals now.** A card section lists every watched product that is currently on a deal: now price, was price, percent off, deal type (**HALF PRICE**, **N% OFF**, **N FOR $X**) and the end date when the source provides one. **Add** puts it on the list with that exact product chosen. Your always-on store discounts (such as Coles 5%) are applied to the price shown, and the monthly voucher logic (such as Woolworths 10%) works on the list as before.
+
+**Price history.** The same daily check records the date, price, was-price and deal flag per product and store. When an item comes back to the list, its row shows a small sparkline with the lowest, typical (median) and current price and the date of the last deal. Items need at least two daily readings, and history is only built for products that were on the list or watch list at check time.
+
+**One batched run.** Each day the monitor makes **one search per store covering every watched and listed product** (a single Apify run per store, not one per item). Stores using direct lookups are searched per term at the normal throttle and cost nothing. If the monthly run cap is reached the check is skipped quietly until the next month and the last known deals stay shown.
+
+**Notifications.** Every new deal fires one `au_grocery_compare_deal_found` event (`name`, `store`, `kind`, `price`, `was_price`, `percent_off`, `saving`, `ends_at`, `product_url`). Set a **Notify service** to also send a push to that one target, for example the owner's own phone: `notify.mobile_app_<phone>`. It is empty by default, so nothing is sent to anyone. A deal is announced once; **Notify again while a deal stays on** (off by default) repeats it on every check. A deal that ends and returns is announced again.
+
+Configure these in **Settings → Devices & Services → AU Grocery Compare → Configure → Deals & price history**:
+
+| Option | Default | Range | Description |
+|--------|---------|-------|-------------|
+| **Daily check time** | `06:00` | any time | When the monitor runs |
+| **Check every (days)** | `1` | `1–14` | Days between checks |
+| **Minimum discount for a deal (%)** | `50` | `5–90` | Smaller markdowns are ignored |
+| **Monthly Apify run cap** | `60` | `0–1000` | Maximum Apify (or Custom REST) calls per calendar month; `0` pauses external checks |
+| **Price history kept (months)** | `12` | `1–36` | Older readings are dropped |
+| **Notify service** | *(empty)* | `notify.<name>` | Optional single push target |
+| **Notify again while a deal stays on** | off | on / off | Repeat notifications |
+
+A restart after a missed check time runs the check about a minute after start, once per period.
 
 ## Providers & Caching (Integration Options)
 
@@ -176,6 +203,8 @@ Apify is an optional cloud provider. Woolworths typically blocks direct requests
 Check its **Input**, **Output**, and **Pricing** tabs first. Home Assistant sends a JSON request to Apify's synchronous dataset endpoint with `searchTerms`, `query` and `search`, retailer fields `stores`, `supermarkets` and `retailer`, a `postcode`, and result caps `maxItemsPerStore` and `maxResults`. Choose an Actor that can search via those inputs without extra required fields and can finish within the configured timeout. Dataset rows need a product name and a positive AUD price, for example `name` and `price`. For multi-retailer results, rows should identify the chain, for example `retailer: woolworths`. Check that the Actor documents use of `postcode` if you need local pricing. The Actor ID alone does not verify compatibility. [Apify synchronous dataset API](https://docs.apify.com/api/v2/actor-run-sync-get-dataset-items-post)
 
 ### Costs and troubleshooting
+
+**Deals and price history cost.** The daily monitor is the main source of scheduled Apify runs. With Apify routing set to **Woolworths only** it starts **one run per day** that carries every watched and listed item as `searchTerms`. With **All enabled stores** it starts one run per store per day. Raise **Check every (days)** or lower the **Monthly Apify run cap** to spend less: at the defaults the cap allows 60 runs a month, so one store daily (about 30 runs) fits and two stores daily uses the cap by day 30. Each run is charged by the Actor per run start and per product saved, and the batched run returns more products than a single lookup, so check the Actor's pricing. Checking the card's **↻** in **Deals now** or calling `au_grocery_compare.check_deals` also uses a run and counts toward the cap. The default Actor does not document promotion fields, so deals rely on rows that include a was price (for example `wasPrice`) and optionally `promotionText` (for example `2 for $6`) and an end date (for example `specialEndDate`); rows without them are never reported as deals.
 
 Apify's Free plan currently includes $5 in monthly usage credits and requires no credit card. The default Actor lists charges for starting a run and for products saved. Check the Actor's pricing for your plan and monitor usage under **Billing** in Apify Console. The integration reuses fresh cached lookups for the configured TTL (12 hours by default). New searches and expired cache entries can start a run. The card's **Refresh prices** button forces lookups for all active items, so use a new one-item search for the initial test. [Apify plans](https://apify.com/pricing) · [Default Actor pricing](https://apify.com/serenido/au-supermarket-prices/pricing)
 
@@ -253,12 +282,15 @@ Your endpoint may return **either** a retailer-keyed JSON object **or** a flat J
 - `sensor.au_grocery_aldi_total` (`AUD`, `measurement`)
 - `sensor.au_grocery_potential_savings` (`AUD`, `measurement`)
 - `sensor.au_grocery_monthly_discount_opportunity` (recommended retailer ID or `none`, with estimated savings, basket totals, and the reset date when there is a recommendation)
+- `sensor.au_grocery_deals_on_now` (number of watched products on deal, with `runs_this_month`, `monthly_run_cap`, `last_checked`)
+- `sensor.au_grocery_watch_<product>_<store>` — one per watched product (`on_deal` / `regular` / `unknown`, with `price`, `was_price`, `saving`, `percent_off`, `deal_type`, `deal_ends`, `store`, `last_checked`); removed with the watch
 - `sensor.au_grocery_provider_status` (`ok` / `degraded` / `cached` / `unchecked`, with compact per-store status attributes)
 
 ### Services
 - `au_grocery_compare.refresh_prices` — Optional `force: true` to bypass fresh cache.
 - `au_grocery_compare.clear_bought` — Optional `store: woolworths | coles | aldi`; preserves pinned SKUs.
 - `au_grocery_compare.pin_product` — Pin `{query, retailer, product_id}` permanently across trips.
+- `au_grocery_compare.check_deals` — Run the price and deal check now (counts toward the monthly run cap).
 - `au_grocery_compare.mark_monthly_discount_used` — Record voucher use in the current period. Pass `retailer` (`woolworths`, `coles`, or `aldi`), optional `used: false` to undo, and optional `entry_id` to target a single list.
 
 ---

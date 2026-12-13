@@ -261,7 +261,7 @@ card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
 // 5. Apify provider health badge & version check
-assert.equal(mod.CARD_VERSION, "0.3.2", "CARD_VERSION must be bumped to 0.3.2");
+assert.equal(mod.CARD_VERSION, "0.4.0", "CARD_VERSION must be bumped to 0.4.0");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
@@ -783,4 +783,115 @@ assert.ok(ui.html().includes("Coles Full Cream Milk 2L"), "switching tab loads C
 const wowTab = ui.$$("[data-swap-store]").find((t) => t.dataset.swapStore === "woolworths");
 wowTab.fire("click");
 assert.ok(ui.html().includes("HTTP 403 Forbidden"), "switching to blocked Woolworths tab surfaces real error");
+""")
+
+
+_DEAL_PRODUCT = """{
+  retailer: "coles", product_id: "c9", name: "Dairy Milk <180g>", price_aud: 3, was_price_aud: 6,
+  applied_discount_pct: 5, image_url: null,
+}"""
+
+
+def test_deals_now_lists_live_deals_and_adds_with_one_tap() -> None:
+    """A watched deal shows now/was/percent/end date and Add sends the existing add_item command."""
+    _run_card_scenario(f"""
+const watch = (id, onDeal) => ({{
+  watch_id: id, name: "Dairy Milk", retailer: "coles", product_id: "c9", query: "dairy milk",
+  on_deal: onDeal, product: {_DEAL_PRODUCT},
+  deal: onDeal ? {{ kind: "half_price", price_aud: 3, was_price_aud: 6, percent_off: 50,
+    saving_aud: 3, ends_at: "2026-12-24", multibuy_qty: null, multibuy_total_aud: null }} : null,
+}});
+const ui = await mountCard(CARD);
+assert.ok(!ui.html().includes("Deals now"), "nothing watched: no section");
+
+ui.push({{ ...basePayload(), watches: [watch("w1", true), watch("w2", false)] }});
+const html = ui.html();
+assert.ok(html.includes("Deals now"));
+assert.ok(html.includes("HALF PRICE") && html.includes("$2.85") && html.includes("$6.00"));
+assert.ok(html.includes("\u221250%") && html.includes("Until 24 Dec"));
+assert.ok(html.includes("Dairy Milk &lt;180g&gt;"), "names are escaped");
+assert.equal(ui.$$("[data-deal-add]").length, 1, "only live deals get Add");
+assert.equal(ui.$$("[data-unwatch]").length, 2);
+
+ui.$("[data-deal-add]").fire("click");
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), {{ type: "au_grocery_compare/add_item", name: "Dairy Milk <180g>",
+  quantity: 1, suggestion: {{ retailer: "coles", product_id: "c9" }} }});
+
+ui.$$("[data-unwatch]")[1].fire("click");
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), {{ type: "au_grocery_compare/remove_watch", watch_id: "w2" }});
+
+ui.$("#btn-check-deals").fire("click");
+await sleep(5);
+assert.equal(ui.sent.at(-1).type, "au_grocery_compare/check_deals");
+
+const onList = {{ ...basePayload(), watches: [watch("w1", true)], items: [{{
+  uid: "u1", name: "milk", quantity: 1, bought: false, matches: {{ coles: {_DEAL_PRODUCT} }},
+  candidates: {{}}, pinned: {{}}, selected_store: "coles", searching_stores: [],
+}}] }};
+ui.push(onList);
+assert.equal(ui.$$("[data-deal-add]").length, 0, "already on the list");
+assert.ok(ui.html().includes("deal-on-list"));
+""")
+
+
+def test_watch_star_toggles_from_suggestions_and_list_rows() -> None:
+    """One tap watches a product from search results or a list row; a second tap unwatches."""
+    _run_card_scenario(f"""
+const ui = await mountCard(CARD, {{ send: (msg) => msg.type.endsWith("search_suggestions")
+  ? {{ suggestions: [{{ retailer: "coles", product_id: "c9", name: "Dairy Milk", price_aud: 3,
+      effective_price_aud: 3, pack_size_text: "180g", unit_price_display: "", on_special: true }}],
+      unavailable: [] }}
+  : {{}} }});
+ui.type("dairy milk");
+await sleep(550);
+const star = ui.$("[data-watch-suggest]");
+assert.ok(star, "star on the suggestion row");
+star.fire("click");
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), {{ type: "au_grocery_compare/add_watch", retailer: "coles",
+  name: "Dairy Milk", product_id: "c9", query: "dairy milk" }});
+assert.ok(!ui.sent.some((m) => m.type.endsWith("add_item")), "does not add to the list");
+
+const item = {{ uid: "u1", name: "dairy milk", search_query: "dairy milk", quantity: 1, bought: false,
+  matches: {{ coles: {_DEAL_PRODUCT} }}, candidates: {{}}, pinned: {{}}, selected_store: "coles",
+  searching_stores: [] }};
+ui.push({{ ...basePayload(), items: [item] }});
+const rowStar = ui.$$("[data-watch-product]").at(-1);
+rowStar.fire("click");
+await sleep(5);
+assert.equal(ui.sent.at(-1).type, "au_grocery_compare/add_watch");
+assert.equal(ui.sent.at(-1).product_id, "c9");
+
+ui.push({{ ...basePayload(), items: [item], watches: [{{ watch_id: "w7", name: "Dairy Milk",
+  retailer: "coles", product_id: "c9", query: "dairy milk", on_deal: false, product: null, deal: null }}] }});
+assert.ok(ui.html().includes("★"));
+ui.$$("[data-watch-product]").at(-1).fire("click");
+await sleep(5);
+assert.deepEqual(ui.sent.at(-1), {{ type: "au_grocery_compare/remove_watch", watch_id: "w7" }});
+""")
+
+
+def test_price_history_shows_compact_low_typical_now_and_last_deal() -> None:
+    """An item added back shows a sparkline with lowest, typical, current and last deal date."""
+    _run_card_scenario(f"""
+const history = {{ lowest: 3, typical: 5.75, current: 5.5, last_deal: "2026-12-11", since: "2026-12-01",
+  series: [6, 6, 3, 5.5] }};
+const item = {{ uid: "u1", name: "dairy milk", quantity: 1, bought: false,
+  matches: {{ coles: {_DEAL_PRODUCT} }}, candidates: {{}}, pinned: {{}}, selected_store: "coles",
+  searching_stores: [], history: {{ coles: history }} }};
+const ui = await mountCard(CARD);
+ui.push({{ ...basePayload(), items: [item] }});
+const html = ui.html();
+assert.ok(html.includes("Low $3.00") && html.includes("Typical $5.75") && html.includes("Now $5.50"));
+assert.ok(html.includes("Deal 11 Dec"));
+assert.ok(/<polyline points="[\\d. ,]+"/.test(html));
+
+ui.push({{ ...basePayload(), items: [{{ ...item, history: {{}} }}] }});
+assert.ok(!ui.html().includes("row-history\\""), "no history, nothing shown");
+assert.equal(ui.mod.sparklinePoints([5]), "");
+assert.equal(ui.mod.dealLabel({{ kind: "multibuy", multibuy_qty: 2, multibuy_total_aud: 6 }}), "2 FOR $6.00");
+assert.equal(ui.mod.dealLabel({{ kind: "discount", percent_off: 29.6 }}), "30% OFF");
+assert.equal(ui.mod.shortDate("not a date"), "not a date");
 """)

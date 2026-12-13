@@ -15,10 +15,13 @@ from .const import (
     SUGGESTION_MAX_LIMIT,
     SUGGESTION_MIN_QUERY_LENGTH,
     WS_ADD_ITEM,
+    WS_ADD_WATCH,
+    WS_CHECK_DEALS,
     WS_CLEAR_BOUGHT,
     WS_MARK_MONTHLY_DISCOUNT_USED,
     WS_REFRESH,
     WS_REMOVE_ITEM,
+    WS_REMOVE_WATCH,
     WS_SEARCH_SUGGESTIONS,
     WS_SELECT_CANDIDATE,
     WS_SET_MONTHLY_DISCOUNT_TRIP,
@@ -74,6 +77,9 @@ def async_register_websocket_commands(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_mark_monthly_discount_used)
     websocket_api.async_register_command(hass, ws_update_store_options)
     websocket_api.async_register_command(hass, ws_search_suggestions)
+    websocket_api.async_register_command(hass, ws_add_watch)
+    websocket_api.async_register_command(hass, ws_remove_watch)
+    websocket_api.async_register_command(hass, ws_check_deals)
 
 
 @websocket_api.websocket_command(
@@ -429,3 +435,59 @@ async def ws_search_suggestions(
     connection.send_result(
         msg["id"], await coordinator.suggestions.async_search(msg["query"], msg["limit"])
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_ADD_WATCH,
+        vol.Required("retailer"): _RETAILER_VALUES,
+        vol.Required("name"): vol.All(str, vol.Strip, vol.Length(min=1, max=120)),
+        vol.Optional("product_id"): str,
+        vol.Optional("query"): vol.All(str, vol.Strip, vol.Length(min=1, max=120)),
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_add_watch(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Watch a product or search term at one store."""
+    if (coordinator := _coordinator_or_error(hass, connection, msg)) is None:
+        return
+    watch = await coordinator.async_add_watch(
+        msg["retailer"], msg["name"], product_id=msg.get("product_id"), query=msg.get("query")
+    )
+    connection.send_result(msg["id"], {"watch": coordinator.serialize_watch(watch)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_REMOVE_WATCH,
+        vol.Required("watch_id"): str,
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_remove_watch(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Stop watching a product."""
+    if (coordinator := _coordinator_or_error(hass, connection, msg)) is None:
+        return
+    removed = await coordinator.async_remove_watch(msg["watch_id"])
+    connection.send_result(msg["id"], {"removed": removed})
+
+
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_CHECK_DEALS, vol.Optional("entry_id"): str}
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_check_deals(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Run the price and deal check now (still bound by the monthly run cap)."""
+    if (coordinator := _coordinator_or_error(hass, connection, msg)) is None:
+        return
+    await coordinator.monitor.async_check()
+    connection.send_result(msg["id"], coordinator.get_frontend_payload())
