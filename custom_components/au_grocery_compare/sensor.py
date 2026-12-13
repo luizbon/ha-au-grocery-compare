@@ -13,11 +13,12 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import DOMAIN
+from .const import DOMAIN, RETAILER_LABELS
 from .coordinator import GroceryCompareCoordinator
 from .models import ALL_RETAILERS, RetailerId
 
@@ -134,6 +135,19 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         attrs_fn=_monthly_discount_attrs,
     ),
     GrocerySensorDescription(
+        key="deals_on_now",
+        name="AU Grocery Deals On Now",
+        state_class=SensorStateClass.MEASUREMENT,
+        icon="mdi:tag-heart-outline",
+        value_fn=lambda c: sum(1 for w in c.store.watches if c.store.watch_state(w.watch_id).deal),
+        attrs_fn=lambda c: {
+            "watched_products": len(c.store.watches),
+            "runs_this_month": c.monitor.runs_used,
+            "monthly_run_cap": c.monitor.run_cap,
+            "last_checked": c.monitor.last_check,
+        },
+    ),
+    GrocerySensorDescription(
         key="provider_status",
         name="AU Grocery Provider Status",
         device_class=SensorDeviceClass.ENUM,
@@ -155,6 +169,17 @@ async def async_setup_entry(
     async_add_entities(
         AuGrocerySensorEntity(coordinator, description) for description in SENSOR_DESCRIPTIONS
     )
+
+    known: set[str] = set()
+
+    @callback
+    def _add_watch_sensors() -> None:
+        fresh = [w for w in coordinator.store.watches if w.watch_id not in known]
+        known.update(w.watch_id for w in fresh)
+        async_add_entities(AuGroceryWatchSensor(coordinator, w.watch_id) for w in fresh)
+
+    _add_watch_sensors()
+    entry.async_on_unload(coordinator.async_add_listener(_add_watch_sensors))
 
 
 class AuGrocerySensorEntity(CoordinatorEntity[GroceryCompareCoordinator], SensorEntity):
@@ -182,3 +207,65 @@ class AuGrocerySensorEntity(CoordinatorEntity[GroceryCompareCoordinator], Sensor
         if self.entity_description.attrs_fn is None:
             return None
         return self.entity_description.attrs_fn(self.coordinator)
+
+
+WATCH_STATES = ["on_deal", "regular", "unknown"]
+
+
+class AuGroceryWatchSensor(CoordinatorEntity[GroceryCompareCoordinator], SensorEntity):
+    """One watched product: on deal, price, saving, store and when the deal ends."""
+
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = WATCH_STATES
+    _attr_icon = "mdi:tag-heart-outline"
+
+    def __init__(self, coordinator: GroceryCompareCoordinator, watch_id: str) -> None:
+        super().__init__(coordinator)
+        self._watch_id = watch_id
+        self._attr_unique_id = f"{coordinator.entry.entry_id}_watch_{watch_id}"
+        if (watch := coordinator.store.get_watch(watch_id)) is not None:
+            self._attr_name = (
+                f"AU Grocery Watch {watch.name} {RETAILER_LABELS[str(watch.retailer)]}"
+            )
+
+    @property
+    def available(self) -> bool:
+        """The sensor goes away with its watch."""
+        return self.coordinator.store.get_watch(self._watch_id) is not None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        if self.coordinator.store.get_watch(self._watch_id) is None:
+            registry = er.async_get(self.hass)
+            if self.entity_id and registry.async_get(self.entity_id):
+                registry.async_remove(self.entity_id)
+            return
+        super()._handle_coordinator_update()
+
+    @property
+    def native_value(self) -> str:
+        """Deal status."""
+        state = self.coordinator.store.watch_state(self._watch_id)
+        if state.deal is not None:
+            return "on_deal"
+        return "regular" if state.candidate is not None else "unknown"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Price, saving, store and deal end date."""
+        watch = self.coordinator.store.get_watch(self._watch_id)
+        state = self.coordinator.store.watch_state(self._watch_id)
+        candidate = state.candidate
+        deal = state.deal.to_dict() if state.deal else {}
+        regular_price = candidate.price_aud if candidate else None
+        return {
+            "store": str(watch.retailer) if watch else None,
+            "product": candidate.name if candidate else (watch.name if watch else None),
+            "price": deal.get("price_aud", regular_price),
+            "was_price": deal.get("was_price_aud"),
+            "saving": deal.get("saving_aud"),
+            "percent_off": deal.get("percent_off"),
+            "deal_type": deal.get("kind"),
+            "deal_ends": deal.get("ends_at"),
+            "last_checked": state.checked_at or None,
+        }

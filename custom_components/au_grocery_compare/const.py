@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -123,3 +123,41 @@ RETAILER_LABELS: dict[str, str] = {
     "coles": "Coles",
     "aldi": "ALDI",
 }
+
+# Deals watch list & monitor
+CONF_MONITOR_CHECK_TIME = "monitor_check_time"
+CONF_MONITOR_CHECK_DAYS = "monitor_check_days"
+CONF_HISTORY_RETENTION_MONTHS = "history_retention_months"
+CONF_DEALS_MIN_DISCOUNT_PCT = "deals_min_discount_pct"
+CONF_DEALS_MONTHLY_RUN_CAP = "deals_monthly_run_cap"
+CONF_DEALS_NOTIFY_SERVICE = "deals_notify_service"
+CONF_DEALS_RENOTIFY = "deals_renotify"
+
+DEFAULT_MONITOR_CHECK_TIME = "06:00:00"
+DEFAULT_MONITOR_CHECK_DAYS = 1
+DEFAULT_HISTORY_RETENTION_MONTHS = 12
+MONITOR_CHECK_DAYS_RANGE = (1, 14)
+HISTORY_RETENTION_MONTHS_RANGE = (1, 36)
+HISTORY_MAX_PRODUCTS = 400
+HISTORY_SPARKLINE_POINTS = 60
+DAYS_PER_MONTH = 30.4
+DEFAULT_DEALS_MIN_DISCOUNT_PCT = 50
+DEFAULT_DEALS_MONTHLY_RUN_CAP = 60
+DEFAULT_DEALS_RENOTIFY = False
+DEALS_MIN_DISCOUNT_PCT_RANGE = (5, 90)
+DEALS_MONTHLY_RUN_CAP_MAX = 1000
+DEALS_STARTUP_DELAY_SECONDS = 60
+# A "was/now" pair this close to 50% off still counts as half price (rounding of shelf prices)
+HALF_PRICE_PCT = 50.0
+HALF_PRICE_TOLERANCE_PCT = 1.0
+
+DEAL_KIND_HALF_PRICE = "half_price"
+DEAL_KIND_DISCOUNT = "discount"
+DEAL_KIND_MULTIBUY = "multibuy"
+
+EVENT_DEAL_FOUND = f"{DOMAIN}_deal_found"
+
+WS_ADD_WATCH = f"{DOMAIN}/add_watch"
+WS_REMOVE_WATCH = f"{DOMAIN}/remove_watch"
+WS_CHECK_DEALS = f"{DOMAIN}/check_deals"
+SERVICE_CHECK_DEALS = "check_deals"

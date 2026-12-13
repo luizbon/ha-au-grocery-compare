@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.3.2";
+const CARD_VERSION = "0.4.0";
 
 const SUGGEST_MIN_CHARS = 3;
 const SUGGEST_DEBOUNCE_MS = 450;
@@ -169,6 +169,51 @@ export function computeRunnerUpDelta(item, winningStore, enabledStores, rates = 
   if (!runnerUp || !Number.isFinite(runnerTotal)) return null;
   const diffAud = Math.round((runnerTotal - winTotal) * 100) / 100;
   return { runnerUp, diffAud };
+}
+
+export function shortDate(value) {
+  if (!value) return "";
+  const text = String(value);
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
+  if (Number.isNaN(date.getTime())) return text;
+  return date.toLocaleDateString("en-AU", { day: "numeric", month: "short" });
+}
+
+export function sparklinePoints(series, width = 64, height = 18, pad = 2) {
+  const values = (series || []).map(Number).filter(Number.isFinite);
+  if (values.length < 2) return "";
+  const low = Math.min(...values);
+  const span = Math.max(...values) - low || 1;
+  return values
+    .map((v, i) => {
+      const x = pad + (i * (width - 2 * pad)) / (values.length - 1);
+      const y = height - pad - ((v - low) * (height - 2 * pad)) / span;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
+
+export function historyMarkup(history) {
+  if (!history) return "";
+  const points = sparklinePoints(history.series);
+  if (!points) return "";
+  const last = points.split(" ").at(-1).split(",");
+  const parts = [
+    `Low ${formatAud(history.lowest)}`,
+    `Typical ${formatAud(history.typical)}`,
+    `Now ${formatAud(history.current)}`,
+    history.last_deal ? `Deal ${shortDate(history.last_deal)}` : "",
+  ].filter(Boolean);
+  return `<div class="row-history"><svg class="spark" viewBox="0 0 64 18" aria-hidden="true"><polyline points="${points}" /><circle cx="${last[0]}" cy="${last[1]}" r="2" /></svg>${parts
+    .map((text) => `<span>${escapeHtml(text)}</span>`)
+    .join("")}</div>`;
+}
+
+export function dealLabel(deal) {
+  if (!deal) return "";
+  if (deal.kind === "half_price") return "HALF PRICE";
+  if (deal.kind === "multibuy") return `${deal.multibuy_qty} FOR ${formatAud(deal.multibuy_total_aud)}`;
+  return `${Math.round(deal.percent_off)}% OFF`;
 }
 
 function statusPillMeta(status) {
@@ -409,6 +454,7 @@ class AuGroceryCompareCard extends HTMLElement {
           <span class="suggest-price">
             <span>${formatAud(price)}${shelf}</span>
             ${item.on_special ? `<span class="special-badge">SPECIAL</span>` : ""}
+            ${this._watchToggleMarkup(item.retailer, item.product_id, item.name, suggest.query, "span", `data-watch-suggest="${index}"`)}
           </span>
         </button>`;
     }).join("");
@@ -462,6 +508,13 @@ class AuGroceryCompareCard extends HTMLElement {
       // Keep focus (and the mobile keyboard) on the input while tapping a row.
       row.addEventListener("pointerdown", (e) => e.preventDefault());
       row.addEventListener("click", () => this._pickSuggestion(Number(row.dataset.suggestIndex)));
+    }
+    for (const star of box.querySelectorAll("[data-watch-suggest]")) {
+      star.addEventListener("pointerdown", (e) => e.preventDefault());
+      star.addEventListener("click", (e) => {
+        e.stopPropagation?.();
+        this._toggleWatch(star.dataset);
+      });
     }
     const rawBtn = box.querySelector("[data-suggest-add-raw]");
     if (rawBtn) {
@@ -650,6 +703,104 @@ class AuGroceryCompareCard extends HTMLElement {
     }
   }
 
+  _findWatch(retailer, productId) {
+    return (this._state?.watches || []).find(
+      (w) => w.retailer === retailer && w.product_id === productId
+    );
+  }
+
+  _watchToggleMarkup(retailer, productId, name, query, tag = "button", extra = "") {
+    if (!productId) return "";
+    const watch = this._findWatch(retailer, productId);
+    const attrs = [
+      extra,
+      `data-watch-retailer="${escapeHtml(retailer)}"`,
+      `data-watch-product="${escapeHtml(productId)}"`,
+      `data-watch-name="${escapeHtml(name)}"`,
+      `data-watch-query="${escapeHtml(query || name)}"`,
+      watch ? `data-watch-id="${escapeHtml(watch.watch_id)}"` : "",
+    ].filter(Boolean).join(" ");
+    const type = tag === "button" ? ' type="button"' : ' role="button"';
+    return `<${tag}${type} class="watch-btn ${watch ? "watching" : ""}" title="${watch ? "Stop watching" : "Watch for deals"}" ${attrs}>${watch ? "★" : "☆"}</${tag}>`;
+  }
+
+  async _toggleWatch(data) {
+    if (data.watchId) {
+      await this._callWs("au_grocery_compare/remove_watch", { watch_id: data.watchId });
+      return;
+    }
+    await this._callWs("au_grocery_compare/add_watch", {
+      retailer: data.watchRetailer,
+      name: data.watchName,
+      product_id: data.watchProduct,
+      query: data.watchQuery,
+    });
+  }
+
+  async _handleCheckDeals() {
+    this._checkingDeals = true;
+    this._render();
+    await this._callWs("au_grocery_compare/check_deals");
+    this._checkingDeals = false;
+    this._render();
+  }
+
+  _dealOnList(watch) {
+    const productId = watch.product?.product_id;
+    return (this._state?.items || []).some(
+      (item) => !item.bought && item.matches?.[watch.retailer]?.product_id === productId
+    );
+  }
+
+  _renderDeals(state) {
+    const watches = state.watches || [];
+    if (!watches.length) return "";
+    const live = watches.filter((w) => w.on_deal && w.product && w.deal);
+    const rows = live.map((watch) => {
+      const meta = STORE_META[watch.retailer] || { short: watch.retailer, accent: "#666" };
+      const { product, deal } = watch;
+      const pct = Number(product.applied_discount_pct || 0);
+      const now = deal.price_aud * (1 - pct / 100);
+      const thumb = product.image_url
+        ? `<img class="suggest-img" src="${escapeHtml(product.image_url)}" alt="" loading="lazy" />`
+        : `<span class="suggest-img"></span>`;
+      const ends = deal.ends_at ? `Until ${escapeHtml(shortDate(deal.ends_at))}` : "";
+      const sub = [escapeHtml(meta.short), ends].filter(Boolean).join(" · ");
+      const onList = this._dealOnList(watch);
+      return `
+        <div class="deal-row" style="--row-accent:${meta.accent}">
+          <span class="suggest-thumb">${thumb}<span class="store-dot" style="background:${meta.accent}"></span></span>
+          <div class="row-main">
+            <div class="row-title-line">
+              <span class="item-name">${escapeHtml(product.name)}</span>
+              <span class="special-badge">${escapeHtml(dealLabel(deal))}</span>
+            </div>
+            <div class="row-sub">${sub}</div>
+          </div>
+          <div class="deal-price">${formatAud(now)} <span class="was-price">${formatAud(deal.was_price_aud)}</span> <span class="discount-pill">−${Math.round(deal.percent_off)}%</span></div>
+          ${
+            onList
+              ? `<span class="deal-on-list">✓</span>`
+              : `<button type="button" class="deal-add" data-deal-add="${escapeHtml(watch.watch_id)}">Add</button>`
+          }
+        </div>`;
+    }).join("");
+    const chips = watches.map((watch) => {
+      const meta = STORE_META[watch.retailer] || { short: watch.retailer, accent: "#666" };
+      return `<span class="watch-chip"><span class="store-dot" style="background:${meta.accent}"></span>${escapeHtml(watch.name)}<button type="button" class="chip-x" title="Stop watching" data-unwatch="${escapeHtml(watch.watch_id)}">✕</button></span>`;
+    }).join("");
+    return `
+      <div class="deals">
+        <div class="deals-head">
+          <span class="deals-title">Deals now</span>
+          <span class="pill-count">${live.length}</span>
+          ${!this._canEditStoreOptions() ? "" : `<button type="button" id="btn-check-deals" class="icon-btn ${this._checkingDeals ? "spin" : ""}" title="Check deals">↻</button>`}
+        </div>
+        ${rows}
+        <details class="watching"><summary>Watching (${watches.length})</summary><div class="watch-chips">${chips}</div></details>
+      </div>`;
+  }
+
   async _handleRefresh() {
     this._refreshing = true;
     this._render();
@@ -754,6 +905,28 @@ class AuGroceryCompareCard extends HTMLElement {
     const suggestBox = root.querySelector("#suggest-box");
     if (suggestBox) this._bindSuggestions(suggestBox);
     this._bindStoreOptions(root);
+
+    for (const btn of root.querySelectorAll("[data-watch-product]")) {
+      if ("watchSuggest" in btn.dataset) continue;
+      btn.addEventListener("click", () => this._toggleWatch(btn.dataset));
+    }
+    for (const btn of root.querySelectorAll("[data-unwatch]")) {
+      btn.addEventListener("click", () =>
+        this._callWs("au_grocery_compare/remove_watch", { watch_id: btn.dataset.unwatch })
+      );
+    }
+    for (const btn of root.querySelectorAll("[data-deal-add]")) {
+      btn.addEventListener("click", () => {
+        const watch = (this._state?.watches || []).find((w) => w.watch_id === btn.dataset.dealAdd);
+        if (!watch?.product) return;
+        this._addItem({
+          name: watch.product.name,
+          suggestion: { retailer: watch.retailer, product_id: watch.product.product_id },
+        });
+      });
+    }
+    const checkDeals = root.querySelector("#btn-check-deals");
+    if (checkDeals) checkDeals.addEventListener("click", () => this._handleCheckDeals());
 
     const refreshBtn = root.querySelector("#btn-refresh");
     if (refreshBtn) {
@@ -1146,6 +1319,7 @@ class AuGroceryCompareCard extends HTMLElement {
 
     return `
       <div class="shop-view">
+        ${this._renderDeals(state)}
         <div class="filter-bar">${filterPills}</div>
         <div class="progress-card">
           <div class="progress-text">
@@ -1338,6 +1512,7 @@ class AuGroceryCompareCard extends HTMLElement {
             ${isPinned ? `<span class="pin-badge" title="Pinned SKU">PIN</span>` : ""}
           </div>
           ${subText ? `<div class="row-sub">${subText}</div>` : ""}
+          ${!isBought ? historyMarkup(item.history?.[store]) : ""}
           ${compareHintHtml}
         </div>
 
@@ -1352,6 +1527,7 @@ class AuGroceryCompareCard extends HTMLElement {
                 <span class="qty-val">${qty}</span>
                 <button type="button" class="mini-btn" data-qty-uid="${escapeHtml(item.uid)}" data-qty-current="${qty}" data-qty-delta="1">+</button>
               </div>
+              ${cand ? this._watchToggleMarkup(store, cand.product_id, cand.name, item.search_query || item.name) : ""}
               <button
                 type="button"
                 class="icon-btn"
@@ -2820,6 +2996,68 @@ class AuGroceryCompareCard extends HTMLElement {
           font-weight: 700;
           cursor: pointer;
         }
+        .deals {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          border-radius: 12px;
+          padding: 8px 10px;
+          margin-bottom: 12px;
+          background: var(--secondary-background-color, rgba(128,128,128,0.06));
+        }
+        .deals-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+        .deals-title { font-weight: 700; flex: 1; }
+        .deal-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 6px 0;
+          border-top: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+        }
+        .deal-price { font-weight: 800; font-size: 0.9rem; text-align: right; flex-shrink: 0; }
+        .deal-add {
+          border: 0;
+          border-radius: 999px;
+          padding: 7px 14px;
+          font-weight: 700;
+          cursor: pointer;
+          background: var(--primary-color, #03a9f4);
+          color: var(--text-primary-color, #fff);
+          flex-shrink: 0;
+        }
+        .deal-on-list { color: #178841; font-weight: 800; width: 28px; text-align: center; }
+        .watching summary { cursor: pointer; font-size: 0.78rem; color: var(--secondary-text-color); padding-top: 6px; }
+        .watch-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
+        .watch-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          font-size: 0.78rem;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          border-radius: 999px;
+          padding: 3px 4px 3px 8px;
+        }
+        .chip-x { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 4px; }
+        .watch-btn {
+          border: 0;
+          background: transparent;
+          color: var(--secondary-text-color);
+          cursor: pointer;
+          font-size: 1rem;
+          line-height: 1;
+          padding: 2px 4px;
+        }
+        .watch-btn.watching { color: #f59e0b; }
+        .row-history {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 4px 10px;
+          font-size: 0.72rem;
+          color: var(--secondary-text-color);
+          margin-top: 3px;
+        }
+        .spark { width: 64px; height: 18px; fill: none; stroke: var(--primary-color, #03a9f4); stroke-width: 1.5; }
+        .spark circle { fill: var(--primary-color, #03a9f4); stroke: none; }
+        .icon-btn.spin { opacity: 0.5; }
       </style>
 
       <ha-card>

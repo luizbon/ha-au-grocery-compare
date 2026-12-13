@@ -18,6 +18,7 @@ from .const import (
     FRONTEND_CARD_RESOURCE_URL,
     FRONTEND_CARD_URL,
     PLATFORMS,
+    SERVICE_CHECK_DEALS,
     SERVICE_CLEAR_BOUGHT,
     SERVICE_MARK_MONTHLY_DISCOUNT_USED,
     SERVICE_PIN_PRODUCT,
@@ -139,6 +140,16 @@ def _async_register_services(hass: HomeAssistant) -> None:
         for coordinator in targets:
             await coordinator.async_set_monthly_voucher(retailer, used=call.data["used"])
 
+    async def handle_check_deals(call: ServiceCall) -> None:
+        for coordinator in _iter_coordinators(hass, call.data.get("entry_id")):
+            await coordinator.monitor.async_check()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_CHECK_DEALS,
+        handle_check_deals,
+        schema=vol.Schema({vol.Optional("entry_id"): str}),
+    )
     hass.services.async_register(
         DOMAIN,
         SERVICE_REFRESH_PRICES,
@@ -215,6 +226,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             await coordinator.async_shutdown_cleanup()
         if not hass.data.get(DOMAIN):
             for svc in (
+                SERVICE_CHECK_DEALS,
                 SERVICE_REFRESH_PRICES,
                 SERVICE_CLEAR_BOUGHT,
                 SERVICE_PIN_PRODUCT,

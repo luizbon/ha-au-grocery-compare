@@ -100,3 +100,13 @@ mark_monthly_discount_used:
       description: Optional list to update. Leave blank to update all lists with the retailer's voucher configured.
       selector:
         text: {}
+
+check_deals:
+  name: Check deals and prices
+  description: Run the price and deal check for watched and listed products now. Counts against the monthly run cap.
+  fields:
+    entry_id:
+      name: Config entry ID
+      description: Optional config entry ID when running multiple grocery lists.
+      selector:
+        text: {}

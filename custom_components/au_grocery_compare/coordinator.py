@@ -60,6 +60,7 @@ from .const import (
     ROUTING_BLOCKED_FALLBACK,
     ROUTING_WOOLWORTHS_ONLY,
 )
+from .deals import WatchEntry, WatchState, detect_deal
 from .matcher import build_cross_store_query, normalize_query, rank_candidates
 from .models import (
     ALL_RETAILERS,
@@ -72,6 +73,7 @@ from .models import (
     StoreDiscount,
     monthly_period,
 )
+from .monitor import PriceMonitor
 from .optimizer import optimize_basket
 from .providers import (
     AldiProvider,
@@ -103,6 +105,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         self.entry = entry
         self.store = GroceryStore(hass, entry.entry_id)
         self.suggestions = SuggestionSearch(self)
+        self.monitor = PriceMonitor(self)
         self.summary = BasketSummary()
         self._ws_listeners: list[Callable[[dict[str, Any]], None]] = []
         self._debounce_handle: asyncio.TimerHandle | None = None
@@ -342,6 +345,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         self.provider_health = {r: self._initial_provider_health(r) for r in ALL_RETAILERS}
         self._recompute_summary()
         self.async_set_updated_data(self.summary)
+        self.offer_deals()
+        self.monitor.start()
         # Always armed: a voucher can be added from the card at any time.
         self._unsub_midnight = async_track_time_change(
             self.hass, self._async_check_monthly_reset, hour=0, minute=0, second=0
@@ -349,6 +354,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     async def async_shutdown_cleanup(self) -> None:
         """Cancel timers on integration unload."""
+        self.monitor.stop()
         if self._debounce_handle is not None:
             self._debounce_handle.cancel()
             self._debounce_handle = None
@@ -379,6 +385,104 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 self._ws_listeners.remove(callback)
 
         return _unsub
+
+    def broadcast_update(self) -> None:
+        """Public alias for pushing fresh state to entities and card subscribers."""
+        self._broadcast_update()
+
+    def offer_deals(self) -> None:
+        """Let the card add any watched deal to the list."""
+        for watch in self.store.watches:
+            state = self.store.watch_state(watch.watch_id)
+            if state.deal is not None and state.candidate is not None:
+                self.suggestions.offer(state.candidate)
+
+    def serialize_watch(self, watch: WatchEntry) -> dict[str, Any]:
+        """Serialize a watch with its latest price and deal for the card and sensors."""
+        state = self.store.watch_state(watch.watch_id)
+        candidate = state.candidate
+        discount = self.store_discounts.get(watch.retailer)
+        if candidate is not None and discount is not None:
+            candidate = candidate.with_discount(discount.always_on_discount_pct)
+        return {
+            **watch.to_dict(),
+            "checked_at": state.checked_at or None,
+            "product": candidate.to_dict() if candidate else None,
+            "deal": state.deal.to_dict() if state.deal else None,
+            "on_deal": state.deal is not None,
+            "history": self._history_for(candidate),
+        }
+
+    def _history_for(self, candidate: ProductCandidate | None) -> dict[str, Any] | None:
+        if candidate is None:
+            return None
+        return self.store.history.summary(candidate.retailer, candidate.product_id)
+
+    async def async_add_watch(
+        self,
+        retailer: str,
+        name: str,
+        *,
+        product_id: str | None = None,
+        query: str | None = None,
+    ) -> WatchEntry:
+        """Watch a product (or a search term) at one store, seeding from what is already known."""
+        clean = name.strip()
+        if not clean:
+            raise ValueError("Watch name cannot be empty")
+        watch = self.store.add_watch(
+            WatchEntry(
+                watch_id=uuid.uuid4().hex[:12],
+                name=clean,
+                retailer=RetailerId(retailer),
+                query=(query or clean).strip() or clean,
+                product_id=product_id or None,
+                added_at=datetime.now(UTC).isoformat(),
+            )
+        )
+        self._seed_watch(watch)
+        await self.store.async_save()
+        self.offer_deals()
+        self._broadcast_update()
+        return watch
+
+    def _known_candidate(self, watch: WatchEntry) -> ProductCandidate | None:
+        if not watch.product_id:
+            return None
+        offered = self.suggestions.offered(watch.retailer, watch.product_id)
+        if offered is not None:
+            return offered
+        return next(
+            (
+                c
+                for item in self.store.items
+                for c in item.candidates.get(watch.retailer, [])
+                if c.product_id == watch.product_id
+            ),
+            None,
+        )
+
+    def _seed_watch(self, watch: WatchEntry) -> None:
+        """Show what is already known about a new watch, with no lookup."""
+        known = self._known_candidate(watch)
+        if known is None or self.store.watch_state(watch.watch_id).checked_at:
+            return
+        self.store.set_watch_state(
+            watch.watch_id,
+            WatchState(
+                checked_at=datetime.now(UTC).isoformat(),
+                candidate=known,
+                deal=detect_deal(known, self.monitor.min_discount_pct),
+            ),
+        )
+
+    async def async_remove_watch(self, watch_id: str) -> bool:
+        """Stop watching a product."""
+        removed = self.store.remove_watch(watch_id)
+        if removed:
+            await self.store.async_save()
+            self._broadcast_update()
+        return removed
 
     def _broadcast_update(self) -> None:
         """Recompute summary, update HA entities, and push to WebSocket clients."""
@@ -443,6 +547,11 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
     ) -> dict[str, Any]:
         """Serialize one item with discounts and live per-store lookup progress."""
         payload = item.to_dict(self.store_discounts if discounts is None else discounts)
+        payload["history"] = {
+            str(retailer): summary
+            for retailer, match in item.matches.items()
+            if (summary := self._history_for(match)) is not None
+        }
         searching = [str(s) for s in self._searching_stores.get(item.uid, [])]
         payload["searching_stores"] = searching
         payload["pending_lookup"] = bool(searching)
@@ -470,6 +579,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 uid for uid, stores in self._searching_stores.items() if stores
             ],
             "items": [self.serialize_item(item, discounts) for item in self.store.items],
+            "watches": [self.serialize_watch(watch) for watch in self.store.watches],
             "summary": self.summary.to_dict(),
         }
 

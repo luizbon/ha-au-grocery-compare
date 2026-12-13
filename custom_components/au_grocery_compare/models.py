@@ -121,6 +121,8 @@ class ProductCandidate:
     source: str = "direct"  # direct | byo | cache
     fetched_at: str = ""
     applied_discount_pct: float = 0.0
+    promo_text: str = ""
+    promo_ends_at: str | None = None
 
     @property
     def effective_price_aud(self) -> float:
@@ -168,6 +170,8 @@ class ProductCandidate:
             "product_url": self.product_url,
             "source": self.source,
             "fetched_at": self.fetched_at,
+            "promo_text": self.promo_text,
+            "promo_ends_at": self.promo_ends_at,
         }
 
     @classmethod
@@ -195,6 +199,8 @@ class ProductCandidate:
             source=str(data.get("source", "direct")),
             fetched_at=str(data.get("fetched_at", "")),
             applied_discount_pct=float(data.get("applied_discount_pct", 0.0)),
+            promo_text=str(data.get("promo_text") or ""),
+            promo_ends_at=data.get("promo_ends_at"),
         )
 
 
