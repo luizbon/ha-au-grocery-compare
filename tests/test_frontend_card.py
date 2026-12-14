@@ -261,7 +261,7 @@ card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
 // 5. Apify provider health badge & version check
-assert.equal(mod.CARD_VERSION, "0.4.0", "CARD_VERSION must be bumped to 0.4.0");
+assert.equal(mod.CARD_VERSION, "0.5.0", "CARD_VERSION must be bumped to 0.5.0");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
