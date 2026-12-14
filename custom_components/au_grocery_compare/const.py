@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -33,7 +33,11 @@ CONF_EXTERNAL_TIMEOUT_SECONDS = "external_timeout_seconds"
 CONF_APIFY_ACTOR_ID = "apify_actor_id"
 CONF_BYO_ENABLED = "byo_enabled"
 CONF_BYO_URL = "byo_url"
-CONF_BYO_TOKEN = "byo_token"
+CONF_BYO_TOKEN = "byo_token"  # Custom REST bearer token only
+CONF_APIFY_TOKEN = "apify_token"  # Apify API token only (also used by Amazon AU)
+CONF_CLEAR_APIFY_TOKEN = "clear_apify_token"
+CONF_CLEAR_BYO_TOKEN = "clear_byo_token"
+CONFIG_ENTRY_VERSION = 2
 CONF_BYO_WOOLWORTHS_MODE = "byo_woolworths_mode"
 CONF_BYO_COLES_MODE = "byo_coles_mode"
 CONF_BYO_ALDI_MODE = "byo_aldi_mode"

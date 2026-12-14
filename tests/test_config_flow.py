@@ -13,10 +13,13 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.au_grocery_compare.const import (
     CONF_APIFY_ACTOR_ID,
+    CONF_APIFY_TOKEN,
     CONF_BYO_ENABLED,
     CONF_BYO_TOKEN,
     CONF_BYO_URL,
     CONF_CACHE_TTL_HOURS,
+    CONF_CLEAR_APIFY_TOKEN,
+    CONF_CLEAR_BYO_TOKEN,
     CONF_ENABLED_STORES,
     CONF_EXTERNAL_PROVIDER_MODE,
     CONF_EXTERNAL_ROUTING,
@@ -179,7 +182,7 @@ async def test_options_flow_apify_validation_and_actor_normalization(
             CONF_EXTERNAL_TIMEOUT_SECONDS: 35,
             CONF_APIFY_ACTOR_ID: "../bad/actor",
             CONF_BYO_URL: "",
-            CONF_BYO_TOKEN: "apify_test_token",
+            CONF_APIFY_TOKEN: "apify_test_token",
         },
     )
     assert res_bad_actor["type"] is FlowResultType.FORM
@@ -197,11 +200,11 @@ async def test_options_flow_apify_validation_and_actor_normalization(
             CONF_EXTERNAL_TIMEOUT_SECONDS: 35,
             CONF_APIFY_ACTOR_ID: "serenido/au-supermarket-prices",
             CONF_BYO_URL: "",
-            CONF_BYO_TOKEN: "",
+            CONF_APIFY_TOKEN: "",
         },
     )
     assert res_no_token["type"] is FlowResultType.FORM
-    assert res_no_token["errors"] == {CONF_BYO_TOKEN: "missing_api_token"}
+    assert res_no_token["errors"] == {CONF_APIFY_TOKEN: "missing_api_token"}
 
     # Valid Apify submission normalizes owner/actor -> owner~actor
     res_ok = await hass.config_entries.options.async_configure(
@@ -215,7 +218,7 @@ async def test_options_flow_apify_validation_and_actor_normalization(
             CONF_EXTERNAL_TIMEOUT_SECONDS: 45,
             CONF_APIFY_ACTOR_ID: "serenido/au-supermarket-prices",
             CONF_BYO_URL: "",
-            CONF_BYO_TOKEN: "apify_test_token",
+            CONF_APIFY_TOKEN: "apify_test_token",
         },
     )
     assert res_ok["type"] is FlowResultType.CREATE_ENTRY
@@ -223,7 +226,7 @@ async def test_options_flow_apify_validation_and_actor_normalization(
     assert res_ok["data"][CONF_APIFY_ACTOR_ID] == "serenido~au-supermarket-prices"
     assert res_ok["data"][CONF_EXTERNAL_ROUTING] == ROUTING_WOOLWORTHS_ONLY
     assert res_ok["data"][CONF_EXTERNAL_TIMEOUT_SECONDS] == 45
-    assert res_ok["data"][CONF_BYO_TOKEN] == "apify_test_token"
+    assert res_ok["data"][CONF_APIFY_TOKEN] == "apify_test_token"
 
 
 async def test_options_flow_holds_backend_settings_only_and_keeps_store_options(
@@ -236,7 +239,7 @@ async def test_options_flow_holds_backend_settings_only_and_keeps_store_options(
         CONF_RANKING_MODE: RANKING_PACK_PRICE,
         CONF_STORE_DISCOUNTS: {"coles": {"always_on_discount_pct": 5.0}},
     }
-    entry = MockConfigEntry(domain=DOMAIN, version=1, data={}, options=dict(store_options))
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={}, options=dict(store_options))
     entry.add_to_hass(hass)
 
     form = await hass.config_entries.options.async_init(entry.entry_id)
@@ -250,6 +253,9 @@ async def test_options_flow_holds_backend_settings_only_and_keeps_store_options(
         CONF_APIFY_ACTOR_ID,
         CONF_BYO_URL,
         CONF_BYO_TOKEN,
+        CONF_APIFY_TOKEN,
+        CONF_CLEAR_APIFY_TOKEN,
+        CONF_CLEAR_BYO_TOKEN,
         "monitor",
         "amazon",
     }
@@ -273,6 +279,9 @@ def test_options_translations_match_the_single_step(filename: str) -> None:
         "apify_actor_id",
         "byo_url",
         "byo_token",
+        "apify_token",
+        "clear_apify_token",
+        "clear_byo_token",
     }
     assert set(options["step"]["init"]["sections"]["monitor"]["data"]) == {
         "monitor_check_time",
@@ -304,7 +313,7 @@ async def test_options_flow_monitor_section_defaults_validation_and_save(
     hass: HomeAssistant,
 ) -> None:
     """Monitor settings default sensibly, validate the notify service and persist."""
-    entry = MockConfigEntry(domain=DOMAIN, version=1, data={}, options={})
+    entry = MockConfigEntry(domain=DOMAIN, version=2, data={}, options={})
     entry.add_to_hass(hass)
     form = await hass.config_entries.options.async_init(entry.entry_id)
     base = {

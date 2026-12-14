@@ -16,7 +16,6 @@ from .const import (
     BYO_MODE_FALLBACK,
     BYO_MODE_OVERRIDE,
     CONF_DEALS_MIN_DISCOUNT_PCT,
-    CONF_DEALS_MONTHLY_RUN_CAP,
     CONF_DEALS_NOTIFY_SERVICE,
     CONF_DEALS_RENOTIFY,
     CONF_HISTORY_RETENTION_MONTHS,
@@ -24,7 +23,6 @@ from .const import (
     CONF_MONITOR_CHECK_TIME,
     DEALS_STARTUP_DELAY_SECONDS,
     DEFAULT_DEALS_MIN_DISCOUNT_PCT,
-    DEFAULT_DEALS_MONTHLY_RUN_CAP,
     DEFAULT_DEALS_RENOTIFY,
     DEFAULT_HISTORY_RETENTION_MONTHS,
     DEFAULT_MONITOR_CHECK_DAYS,
@@ -81,7 +79,7 @@ class PriceMonitor:
     @property
     def run_cap(self) -> int:
         """Maximum external provider runs per calendar month."""
-        return max(0, int(self._opt(CONF_DEALS_MONTHLY_RUN_CAP, DEFAULT_DEALS_MONTHLY_RUN_CAP)))
+        return self._c.external_run_cap
 
     @property
     def retention_months(self) -> int:
@@ -104,23 +102,12 @@ class PriceMonitor:
     @property
     def runs_used(self) -> int:
         """External provider runs used this calendar month."""
-        runs = self._c.store.monitor_state.get("runs", {})
-        return int(runs.get("count", 0)) if runs.get("period") == self._period() else 0
+        return self._c.external_runs_used
 
     @property
     def last_check(self) -> str | None:
         """ISO timestamp of the last completed check."""
         return self._c.store.monitor_state.get("last_check")
-
-    @staticmethod
-    def _period() -> str:
-        return dt_util.now().strftime("%Y-%m")
-
-    def _count_run(self) -> None:
-        self._c.store.monitor_state["runs"] = {
-            "period": self._period(),
-            "count": self.runs_used + 1,
-        }
 
     # ---- scheduling -----------------------------------------------------------------------
     def start(self) -> None:
@@ -299,10 +286,8 @@ class PriceMonitor:
         pool: list[ProductCandidate] = []
         answered = False
         for query in queries:
-            if metered:
-                if self.runs_used >= self.run_cap:
-                    break
-                self._count_run()
+            if metered and not self._c.consume_external_run():
+                break
             result = await provider.search(query, self._c.postcode, self._c.max_candidates)
             if result.status == "ok":
                 answered = True
@@ -312,15 +297,16 @@ class PriceMonitor:
     async def _fetch_external(
         self, retailer: RetailerId, queries: list[str]
     ) -> list[ProductCandidate] | None:
+        c = self._c
         if self.runs_used >= self.run_cap:
             _LOGGER.debug("Monthly external run cap reached; skipping %s", retailer)
             return None
-        c = self._c
         provider = c._build_external_provider(retailer)
         batch = getattr(provider, "search_terms", None)
         if batch is None:
             return await self._search_each(provider, queries, metered=True)
-        self._count_run()
+        if not c.consume_external_run():
+            return None
         result = await batch(queries, c.postcode, c.max_candidates)
         if result.status != "ok":
             _LOGGER.warning("Deal check for %s failed: %s", retailer, result.error)

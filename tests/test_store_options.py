@@ -40,7 +40,7 @@ async def _setup(hass: HomeAssistant, options: dict[str, Any] | None = None) -> 
     """Set up an entry shaped like the ones v0.2.0 saved."""
     entry = MockConfigEntry(
         domain=DOMAIN,
-        version=1,
+        version=2,
         data={CONF_POSTCODE: "2000", CONF_ENABLED_STORES: ["woolworths", "coles", "aldi"]},
         options={CONF_THROTTLE_SECONDS: 0.0, CONF_BYO_TOKEN: SECRET, **(options or {})},
     )

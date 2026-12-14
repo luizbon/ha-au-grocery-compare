@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any
 
 import voluptuous as vol
 from homeassistant.components.http import StaticPathConfig
@@ -13,7 +12,17 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ServiceValidationError
 
 from .const import (
+    CONF_APIFY_TOKEN,
+    CONF_BYO_ENABLED,
+    CONF_BYO_TOKEN,
+    CONF_BYO_URL,
+    CONF_ENABLED_STORES,
+    CONF_EXTERNAL_PROVIDER_MODE,
+    CONFIG_ENTRY_VERSION,
     DOMAIN,
+    EXTERNAL_MODE_APIFY,
+    EXTERNAL_MODE_CUSTOM_REST,
+    EXTERNAL_MODE_DISABLED,
     FRONTEND_BASE_URL,
     FRONTEND_CARD_RESOURCE_URL,
     FRONTEND_CARD_URL,
@@ -200,6 +209,40 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
 
 
+def _selected_service(entry: ConfigEntry) -> str:
+    """The external service a pre-v2 entry was using: apify, custom_rest or disabled."""
+    options = {**entry.data, **entry.options}
+    mode = options.get(CONF_EXTERNAL_PROVIDER_MODE)
+    if mode in (EXTERNAL_MODE_APIFY, EXTERNAL_MODE_CUSTOM_REST):
+        return str(mode)
+    if (
+        mode is None
+        and options.get(CONF_BYO_ENABLED)
+        and str(options.get(CONF_BYO_URL, "")).strip()
+    ):
+        return EXTERNAL_MODE_CUSTOM_REST
+    if "amazon" in (options.get(CONF_ENABLED_STORES) or []):
+        return EXTERNAL_MODE_APIFY  # Amazon AU always used the shared token via Apify
+    return EXTERNAL_MODE_DISABLED
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Split the single shared token option into one option per service (v1 -> v2)."""
+    if entry.version > CONFIG_ENTRY_VERSION:
+        return False
+    if entry.version == 1:
+        options = dict(entry.options)
+        token = str(options.pop(CONF_BYO_TOKEN, "") or "").strip()
+        service = _selected_service(entry)
+        if token and service == EXTERNAL_MODE_APIFY:
+            options[CONF_APIFY_TOKEN] = token
+        elif token and service == EXTERNAL_MODE_CUSTOM_REST:
+            options[CONF_BYO_TOKEN] = token
+        # With no external service selected the token has no safe destination and is dropped.
+        hass.config_entries.async_update_entry(entry, options=options, version=2)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up AU Grocery Compare from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -236,23 +279,3 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 if hass.services.has_service(DOMAIN, svc):
                     hass.services.async_remove(DOMAIN, svc)
     return unload_ok
-
-
-async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
-) -> dict[str, Any]:
-    """Return redacted diagnostics for a config entry (never exposes BYO token)."""
-    coordinator: GroceryCompareCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    redacted_options = {
-        k: ("**REDACTED**" if "token" in k.lower() and v else v) for k, v in entry.options.items()
-    }
-    return {
-        "entry_data": dict(entry.data),
-        "entry_options": redacted_options,
-        "provider_health": (
-            {str(r): h.to_dict() for r, h in coordinator.provider_health.items()}
-            if coordinator
-            else {}
-        ),
-        "summary": coordinator.summary.to_dict() if coordinator else {},
-    }

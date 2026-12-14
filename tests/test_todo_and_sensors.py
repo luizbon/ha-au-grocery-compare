@@ -222,13 +222,15 @@ async def test_zero_match_sensors_report_unknown_not_zero(hass: HomeAssistant) -
 
 async def test_byo_fallback_diagnostics_redaction_and_unload(hass: HomeAssistant) -> None:
     """When Coles direct is blocked, BYO fallback serves Coles prices; diagnostics redacts token; unload cleans up."""
-    from custom_components.au_grocery_compare import async_get_config_entry_diagnostics
     from custom_components.au_grocery_compare.const import (
         BYO_MODE_FALLBACK,
         CONF_BYO_COLES_MODE,
         CONF_BYO_ENABLED,
         CONF_BYO_TOKEN,
         CONF_BYO_URL,
+    )
+    from custom_components.au_grocery_compare.diagnostics import (
+        async_get_config_entry_diagnostics,
     )
 
     byo_payload = load_fixture_json("byo_rest_response.json")
@@ -300,7 +302,9 @@ async def test_byo_fallback_diagnostics_redaction_and_unload(hass: HomeAssistant
 
         diag = await async_get_config_entry_diagnostics(hass, entry)
         assert diag["entry_options"][CONF_BYO_TOKEN] == "**REDACTED**"
+        assert diag["entry_options"][CONF_BYO_URL] == "**REDACTED**"
         assert secret_token not in str(diag)
+        assert "example.test" not in str(diag["entry_options"])
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()

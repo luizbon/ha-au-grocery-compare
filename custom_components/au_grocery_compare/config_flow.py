@@ -27,10 +27,13 @@ from .const import (
     CONF_AMAZON_MAX_ITEMS,
     CONF_AMAZON_SKIP_SPONSORED,
     CONF_APIFY_ACTOR_ID,
+    CONF_APIFY_TOKEN,
     CONF_BYO_ENABLED,
     CONF_BYO_TOKEN,
     CONF_BYO_URL,
     CONF_CACHE_TTL_HOURS,
+    CONF_CLEAR_APIFY_TOKEN,
+    CONF_CLEAR_BYO_TOKEN,
     CONF_DEALS_MIN_DISCOUNT_PCT,
     CONF_DEALS_MONTHLY_RUN_CAP,
     CONF_DEALS_NOTIFY_SERVICE,
@@ -46,6 +49,7 @@ from .const import (
     CONF_MONITOR_CHECK_TIME,
     CONF_POSTCODE,
     CONF_THROTTLE_SECONDS,
+    CONFIG_ENTRY_VERSION,
     DEALS_MIN_DISCOUNT_PCT_RANGE,
     DEALS_MONTHLY_RUN_CAP_MAX,
     DEFAULT_AMAZON_ACTOR_ID,
@@ -128,13 +132,13 @@ def _number(low: float, high: float, unit: str = "") -> selector.NumberSelector:
 
 
 def _provider_errors(
-    ext_mode: str, actor: str | None, token: str, byo_url: str, notify_service: str
+    ext_mode: str, actor: str | None, apify_token: str, byo_url: str, notify_service: str
 ) -> dict[str, str]:
     """First validation problem in the options form, keyed by field."""
     if ext_mode == EXTERNAL_MODE_APIFY and not actor:
         return {CONF_APIFY_ACTOR_ID: "invalid_apify_actor"}
-    if ext_mode == EXTERNAL_MODE_APIFY and not token:
-        return {CONF_BYO_TOKEN: "missing_api_token"}
+    if ext_mode == EXTERNAL_MODE_APIFY and not apify_token:
+        return {CONF_APIFY_TOKEN: "missing_api_token"}
     if ext_mode == EXTERNAL_MODE_CUSTOM_REST and (not byo_url or not _is_valid_http_url(byo_url)):
         return {CONF_BYO_URL: "invalid_byo_url"}
     if notify_service and not _NOTIFY_SERVICE_RE.fullmatch(notify_service):
@@ -150,7 +154,7 @@ def _is_valid_http_url(value: str) -> bool:
 class AuGroceryCompareConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle the initial setup config flow for AU Grocery Compare."""
 
-    VERSION = 1
+    VERSION = CONFIG_ENTRY_VERSION
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Handle the initial user step."""
@@ -222,6 +226,13 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
         if key in self.config_entry.data:
             return self.config_entry.data[key]
         return default
+
+    def _resolve_token(self, user_input: dict[str, Any], key: str, clear_key: str) -> str:
+        """New token if typed, '' if cleared, else the saved one (each service has its own)."""
+        if user_input.get(clear_key):
+            return ""
+        typed = str(user_input.get(key, "")).strip()
+        return typed or str(self._current(key, "")).strip()
 
     def _current_external_mode(self) -> str:
         explicit = self._current(CONF_EXTERNAL_PROVIDER_MODE, None)
@@ -356,7 +367,6 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage provider, secret and caching settings (store options live on the card)."""
         errors: dict[str, str] = {}
-        existing_token = str(self._current(CONF_BYO_TOKEN, "")).strip()
 
         if user_input is not None:
             ext_mode = str(user_input.get(CONF_EXTERNAL_PROVIDER_MODE, EXTERNAL_MODE_DISABLED))
@@ -366,8 +376,8 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
             )
             raw_actor = str(user_input.get(CONF_APIFY_ACTOR_ID, DEFAULT_APIFY_ACTOR_ID)).strip()
             byo_url = str(user_input.get(CONF_BYO_URL, "")).strip()
-            raw_token = str(user_input.get(CONF_BYO_TOKEN, "")).strip()
-            effective_token = raw_token if raw_token else existing_token
+            apify_token = self._resolve_token(user_input, CONF_APIFY_TOKEN, CONF_CLEAR_APIFY_TOKEN)
+            byo_token = self._resolve_token(user_input, CONF_BYO_TOKEN, CONF_CLEAR_BYO_TOKEN)
 
             normalized_actor = normalize_apify_actor_id(raw_actor)
             monitor = user_input.get(MONITOR_SECTION, {})
@@ -375,7 +385,7 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
 
             amazon = user_input.get(AMAZON_SECTION, {})
             errors = _provider_errors(
-                ext_mode, normalized_actor, effective_token, byo_url, notify_service
+                ext_mode, normalized_actor, apify_token, byo_url, notify_service
             )
             amazon_actor = amazon.get(CONF_AMAZON_ACTOR_ID)
             if not errors and amazon_actor and not normalize_apify_actor_id(str(amazon_actor)):
@@ -392,7 +402,8 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                     CONF_APIFY_ACTOR_ID: normalized_actor or DEFAULT_APIFY_ACTOR_ID,
                     CONF_BYO_ENABLED: ext_mode != EXTERNAL_MODE_DISABLED,
                     CONF_BYO_URL: byo_url,
-                    CONF_BYO_TOKEN: effective_token,
+                    CONF_APIFY_TOKEN: apify_token,
+                    CONF_BYO_TOKEN: byo_token,
                     **self._monitor_settings(monitor, notify_service),
                     **self._amazon_settings(amazon),
                 }
@@ -500,12 +511,14 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                         self._current(CONF_BYO_URL, ""),
                     ),
                 ): str,
-                vol.Optional(
-                    CONF_BYO_TOKEN,
-                    default="",
-                ): selector.TextSelector(
+                vol.Optional(CONF_APIFY_TOKEN, default=""): selector.TextSelector(
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
+                vol.Optional(CONF_CLEAR_APIFY_TOKEN, default=False): bool,
+                vol.Optional(CONF_BYO_TOKEN, default=""): selector.TextSelector(
+                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
+                ),
+                vol.Optional(CONF_CLEAR_BYO_TOKEN, default=False): bool,
                 vol.Optional(MONITOR_SECTION): section(self._monitor_schema(), {"collapsed": True}),
                 vol.Optional(AMAZON_SECTION): section(self._amazon_schema(), {"collapsed": True}),
             }

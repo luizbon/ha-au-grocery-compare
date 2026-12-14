@@ -15,8 +15,8 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry, async_
 
 from custom_components.au_grocery_compare.const import (
     CONF_APIFY_ACTOR_ID,
+    CONF_APIFY_TOKEN,
     CONF_BYO_ENABLED,
-    CONF_BYO_TOKEN,
     CONF_BYO_URL,
     CONF_DEALS_MIN_DISCOUNT_PCT,
     CONF_DEALS_MONTHLY_RUN_CAP,
@@ -77,7 +77,7 @@ async def setup_entry(hass: HomeAssistant, **options: Any) -> GroceryCompareCoor
             CONF_EXTERNAL_PROVIDER_MODE: EXTERNAL_MODE_APIFY,
             CONF_EXTERNAL_ROUTING: ROUTING_ALL_ENABLED,
             CONF_APIFY_ACTOR_ID: "serenido~au-supermarket-prices",
-            CONF_BYO_TOKEN: TOKEN,
+            CONF_APIFY_TOKEN: TOKEN,
             **options,
         },
     )

@@ -88,7 +88,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.5.1` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.5.2` as a JavaScript module resource.)*
 
 ---
 
@@ -126,7 +126,7 @@ Tapping a suggestion then runs the normal lookup for the new item, which uses yo
 
 **Price history.** The same daily check records the date, price, was-price and deal flag per product and store. When an item comes back to the list, its row shows a small sparkline with the lowest, typical (median) and current price and the date of the last deal. Items need at least two daily readings, and history is only built for products that were on the list or watch list at check time.
 
-**One batched run.** Each day the monitor makes **one search per store covering every watched and listed product** (a single Apify run per store, not one per item). Stores using direct lookups are searched per term at the normal throttle and cost nothing. If the monthly run cap is reached the check is skipped quietly until the next month and the last known deals stay shown.
+**One batched run.** Each day the monitor makes **one search per store covering every watched and listed product** (a single Apify run per store, not one per item). Stores using direct lookups are searched per term at the normal throttle and cost nothing. If the monthly run cap is reached the check is skipped quietly until the next month and the last known deals stay shown. The daily monitor is the only *automatic* source of Apify runs; see [Costs and troubleshooting](#costs-and-troubleshooting).
 
 **Notifications.** Every new deal fires one `au_grocery_compare_deal_found` event (`name`, `store`, `kind`, `price`, `was_price`, `percent_off`, `saving`, `ends_at`, `product_url`). Set a **Notify service** to also send a push to that one target, for example the owner's own phone: `notify.mobile_app_<phone>`. It is empty by default, so nothing is sent to anyone. A deal is announced once; **Notify again while a deal stays on** (off by default) repeats it on every check. A deal that ends and returns is announced again.
 
@@ -137,7 +137,7 @@ Configure these in **Settings → Devices & Services → AU Grocery Compare → 
 | **Daily check time** | `06:00` | any time | When the monitor runs |
 | **Check every (days)** | `1` | `1–14` | Days between checks |
 | **Minimum discount for a deal (%)** | `50` | `5–90` | Smaller markdowns are ignored |
-| **Monthly Apify run cap** | `60` | `0–1000` | Maximum Apify (or Custom REST) calls per calendar month; `0` pauses external checks |
+| **Monthly external run cap** | `60` | `0–1000` | Maximum billed external runs (Apify or Custom REST, including Amazon AU) per calendar month. It counts the daily monitor, `check_deals`, and every live lookup that goes to the external provider (a new item, a changed item, **Refresh prices**). When it is reached those runs stop until next month and cached prices are shown; `0` pauses them all |
 | **Price history kept (months)** | `12` | `1–36` | Older readings are dropped |
 | **Notify service** | *(empty)* | `notify.<name>` | Optional single push target |
 | **Notify again while a deal stays on** | off | on / off | Repeat notifications |
@@ -150,7 +150,7 @@ Provider settings are saved in Home Assistant. The integration uses your API tok
 
 | Option | Default | Range / Values | Description |
 |--------|---------|----------------|-------------|
-| **Price cache TTL (hours)** | `12` | `1–72` | Duration before cached search results are re-fetched |
+| **Price cache TTL (hours)** | `12` | `1–72` | How often cached prices are refreshed in the background. Background refreshes use the free direct providers only; stores routed to Apify, Custom REST or Amazon AU keep their cached prices (the daily deals check refreshes them in one batched, capped run) |
 | **Candidates kept per store** | `5` | `3–10` | Top candidates retained for one-tap Swap & Pin |
 | **Direct lookup throttle (s)** | `1.5` | `0.5–10.0` | Minimum polite delay between requests per retailer |
 | **External price provider** | `disabled` | `disabled` / `apify` / `custom_rest` | Choose native Apify API v2 or a self-hosted Custom REST endpoint |
@@ -158,7 +158,10 @@ Provider settings are saved in Home Assistant. The integration uses your API tok
 | **External provider timeout (seconds)** | `35` | `10–90` | Timeout for Apify and Custom REST requests |
 | **Apify Actor ID** | `serenido~au-supermarket-prices` | `owner~actor-name` | Any compatible AU supermarket Apify actor (`owner/actor` is normalized to `owner~actor`) |
 | **Custom REST endpoint URL** | *(empty)* | `http://` or `https://` | Used when **External price provider** is `custom_rest` |
-| **Apify / Custom REST API token** | *(empty)* | Masked secret | Sent only via `Authorization: Bearer` header; leave blank on save to keep existing token |
+| **Apify API token** | *(empty)* | Masked secret | Sent only to Apify (and used for Amazon AU), via the `Authorization: Bearer` header. Leave blank on save to keep the saved token; tick **Remove the saved Apify API token** to delete it |
+| **Custom REST bearer token** | *(empty)* | Masked secret | Sent only to your **Custom REST endpoint URL**. Leave blank on save to keep the saved token; tick **Remove the saved Custom REST token** to delete it |
+
+The two tokens are stored as separate options and each is only ever sent to its own service: switching the provider between Apify and Custom REST never moves a token from one to the other. Existing installs are migrated automatically: the single token saved by earlier versions is moved to whichever service is selected (Apify, or Custom REST), or to Apify when only Amazon AU used it; with no external service in use it is dropped.
 
 ### Store Discounts & Monthly Big-List Optimizer
 
@@ -181,10 +184,10 @@ For example, a store's 5% always-on discount takes a $200 matched basket to $190
 
 ## Amazon AU (optional)
 
-Amazon AU sells many pantry and grocery items. It is **off by default**: enable **Amazon AU** under the card's **Store Options**, and add your Apify API token (see [Set up Apify](#set-up-apify); the same token is used).
+Amazon AU sells many pantry and grocery items. It is **off by default**: enable **Amazon AU** under the card's **Store Options**, and add your Apify API token (see [Set up Apify](#set-up-apify)). Amazon AU always uses the **Apify API token**, even when the external provider is set to Custom REST, and never the Custom REST token.
 
 - **Source:** a configurable Apify search Actor, default `gio21~amazon-search` with domain `amazon.com.au` (Options → **Amazon AU**). Amazon has no free direct lookup and is never used for typing suggestions.
-- **Cost:** one batched Actor run per lookup (all terms together) and about US$0.001 per result. **Results fetched per item** (default 8) caps the spend; the monthly run cap for the deals monitor also applies.
+- **Cost:** one Actor run per item lookup (a new or edited item, or **Refresh prices** with one run per active item) and about US$0.001 per result. The daily deals check batches every tracked term into a single Amazon run. **Results fetched per item** (default 8) caps the spend. Every Amazon run counts toward the **Monthly external run cap**, and background cache-TTL refreshes never start one.
 - **Grocery filtering:** the Actor returns no category, so results are filtered by relevance to your search words, an editable **skip titles containing** list (defaults remove cases, chargers, toys, supplements and similar), and optionally sponsored rows.
 - **Unit price:** read from the title where it states a size or multipack (for example `1 Litre (Pack of 3)` becomes `$2.20 / L`); items without a stated size are ranked by pack price only.
 - **Delivery and Prime:** the Actor does not report Prime or delivery fees, so prices exclude delivery and are labelled **+ delivery** (switch off with **Flag that delivery or Prime may apply**). Amazon's sale or list price is not shown as a special.
@@ -205,7 +208,7 @@ Apify is an optional cloud provider. Woolworths typically blocks direct requests
    | **External provider timeout (seconds)** | Start with `35` seconds. The field accepts `10–90` seconds. |
    | **Apify Actor ID (owner~actor-name)** | `serenido~au-supermarket-prices`, or the ID of a compatible Actor. The form also accepts `owner/actor-name` and normalizes it. |
    | **Custom REST endpoint URL (http:// or https://)** | Leave blank for Apify. |
-   | **Apify / Custom REST API token (leave blank to keep existing)** | Paste the token on first setup or when replacing it. Leave blank on later edits to retain the saved token. |
+   | **Apify API token** | Paste the token on first setup or when replacing it. Leave blank on later edits to retain the saved token, or tick **Remove the saved Apify API token** to delete it. |
 
 4. Enable **Woolworths** in the card's **Store Options** and add one new item using the free-text compare option. The typing suggestions alone use direct providers. After the item lookup finishes, click the status indicator in the card header to open **Provider Health**. The Woolworths row should show source `apify` and status `ok`. Also check that the item has a price, since a valid response with no usable products can still show `ok`. Check **Runs** in Apify Console for the matching run and its dataset. [Apify Console navigation](https://docs.apify.com/account/console)
 
@@ -215,9 +218,11 @@ Check its **Input**, **Output**, and **Pricing** tabs first. Home Assistant send
 
 ### Costs and troubleshooting
 
-**Deals and price history cost.** The daily monitor is the main source of scheduled Apify runs. With Apify routing set to **Woolworths only** it starts **one run per day** that carries every watched and listed item as `searchTerms`. With **All enabled stores** it starts one run per store per day. Raise **Check every (days)** or lower the **Monthly Apify run cap** to spend less: at the defaults the cap allows 60 runs a month, so one store daily (about 30 runs) fits and two stores daily uses the cap by day 30. Each run is charged by the Actor per run start and per product saved, and the batched run returns more products than a single lookup, so check the Actor's pricing. Checking the card's **↻** in **Deals now** or calling `au_grocery_compare.check_deals` also uses a run and counts toward the cap. The default Actor does not document promotion fields, so deals rely on rows that include a was price (for example `wasPrice`) and optionally `promotionText` (for example `2 for $6`) and an end date (for example `specialEndDate`); rows without them are never reported as deals.
+**What starts an Apify run.** Only three things do, and each one counts toward the **Monthly external run cap**: the daily deals monitor (batched, below), `au_grocery_compare.check_deals`, and a live lookup for an item you add or change or when you press **Refresh prices** (one run per item per Apify-routed store). The background refresh every price cache TTL never starts one: for Apify-routed stores it serves the cached prices. When the cap is reached, live lookups stop and cached prices stay shown (the store's status reads `quota_exceeded`) until the next calendar month or until you raise the cap.
 
-Apify's Free plan currently includes $5 in monthly usage credits and requires no credit card. The default Actor lists charges for starting a run and for products saved. Check the Actor's pricing for your plan and monitor usage under **Billing** in Apify Console. The integration reuses fresh cached lookups for the configured TTL (12 hours by default). New searches and expired cache entries can start a run. The card's **Refresh prices** button forces lookups for all active items, so use a new one-item search for the initial test. [Apify plans](https://apify.com/pricing) · [Default Actor pricing](https://apify.com/serenido/au-supermarket-prices/pricing)
+**Deals and price history cost.** The daily monitor is the only automatic source of Apify runs. With Apify routing set to **Woolworths only** it starts **one run per day** that carries every watched and listed item as `searchTerms`. With **All enabled stores** it starts one run per store per day. With Amazon AU enabled, add one more run per day (Amazon is always an external lookup). Raise **Check every (days)** or lower the **Monthly external run cap** to spend less: at the defaults the cap allows 60 runs a month, so one store daily (about 30 runs) fits and two stores daily uses the cap by day 30. Each run is charged by the Actor per run start and per product saved, and the batched run returns more products than a single lookup, so check the Actor's pricing. Checking the card's **↻** in **Deals now** or calling `au_grocery_compare.check_deals` also uses a run and counts toward the cap. The default Actor does not document promotion fields, so deals rely on rows that include a was price (for example `wasPrice`) and optionally `promotionText` (for example `2 for $6`) and an end date (for example `specialEndDate`); rows without them are never reported as deals.
+
+Apify's Free plan currently includes $5 in monthly usage credits and requires no credit card. The default Actor lists charges for starting a run and for products saved. Check the Actor's pricing for your plan and monitor usage under **Billing** in Apify Console. The integration reuses fresh cached lookups for the configured TTL (12 hours by default). A new item, or a manual refresh once its cache has expired, can start a run; the automatic TTL refresh does not. The card's **Refresh prices** button forces lookups for all active items (one run each), so use a new one-item search for the initial test. [Apify plans](https://apify.com/pricing) · [Default Actor pricing](https://apify.com/serenido/au-supermarket-prices/pricing)
 
 | Provider Health or symptom | What to check |
 |----------------------------|---------------|
@@ -279,7 +284,7 @@ Your endpoint may return **either** a retailer-keyed JSON object **or** a flat J
 ]
 ```
 
-> **Security:** BYO bearer tokens are stored in Home Assistant config entry options, redacted as `**REDACTED**` in diagnostics, never logged, and never sent over the WebSocket API. Endpoint URLs are validated to `http://` or `https://` only.
+> **Security:** The Apify and Custom REST tokens are stored as separate Home Assistant config entry options, each sent only to its own service. Both tokens, the Custom REST endpoint URL (URLs can carry keys) and your postcode are redacted as `**REDACTED**` in the diagnostics download (`diagnostics.py`, via `async_redact_data`). Tokens are never logged and never sent over the WebSocket API. Endpoint URLs are validated to `http://` or `https://` only.
 
 ---
 
