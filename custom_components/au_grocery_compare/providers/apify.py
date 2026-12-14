@@ -120,7 +120,6 @@ class ApifyProvider:
 
     async def search_terms(self, terms: list[str], postcode: str, limit: int) -> ProviderResult:
         """Run ONE actor run for several search terms (a single billed run)."""
-        query = terms[0]
         if not self._actor_slug:
             return ProviderResult(
                 retailer=self.retailer,
@@ -142,8 +141,7 @@ class ApifyProvider:
             await self._throttler.wait()
 
         url = APIFY_RUN_SYNC_URL.format(actor_slug=self._actor_slug)
-        max_items = max(5, min(limit * 2, 24))
-        max_items = min(max_items * len(terms), MAX_BATCH_ITEMS)
+        max_items = self._max_items(terms, limit)
         params = {
             "format": "json",
             "timeout": str(int(self._timeout)),
@@ -155,17 +153,7 @@ class ApifyProvider:
             "Content-Type": "application/json",
             "Accept": "application/json",
         }
-        actor_input = {
-            "searchTerms": list(terms),
-            "query": query,
-            "search": query,
-            "stores": [str(self.retailer)],
-            "supermarkets": [str(self.retailer)],
-            "retailer": str(self.retailer),
-            "postcode": postcode,
-            "maxItemsPerStore": max_items,
-            "maxResults": max_items,
-        }
+        actor_input = self._build_input(terms, postcode, max_items)
         timeout = aiohttp.ClientTimeout(total=self._timeout)
 
         try:
@@ -247,6 +235,25 @@ class ApifyProvider:
             source="apify",
             pricing_scope=self.pricing_scope,
         )
+
+    def _max_items(self, terms: list[str], limit: int) -> int:
+        """Dataset cap for one batched run (a single billed run)."""
+        per_term = max(5, min(limit * 2, 24))
+        return min(per_term * len(terms), MAX_BATCH_ITEMS)
+
+    def _build_input(self, terms: list[str], postcode: str, max_items: int) -> dict[str, Any]:
+        """Actor input for the default AU supermarket actor."""
+        return {
+            "searchTerms": list(terms),
+            "query": terms[0],
+            "search": terms[0],
+            "stores": [str(self.retailer)],
+            "supermarkets": [str(self.retailer)],
+            "retailer": str(self.retailer),
+            "postcode": postcode,
+            "maxItemsPerStore": max_items,
+            "maxResults": max_items,
+        }
 
     def _parse_dataset(self, payload: Any, fetched_at: str, limit: int) -> list[ProductCandidate]:
         """Parse Apify dataset items into canonical ProductCandidates for this retailer."""

@@ -111,6 +111,16 @@ SENSOR_DESCRIPTIONS: tuple[GrocerySensorDescription, ...] = (
         attrs_fn=lambda c: _store_total_attrs(c, RetailerId.ALDI),
     ),
     GrocerySensorDescription(
+        key="amazon_total",
+        name="AU Grocery Amazon AU Total",
+        native_unit_of_measurement="AUD",
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=2,
+        icon="mdi:store",
+        value_fn=lambda c: _round_or_none(c.summary.store_totals_aud.get(RetailerId.AMAZON)),
+        attrs_fn=lambda c: _store_total_attrs(c, RetailerId.AMAZON),
+    ),
+    GrocerySensorDescription(
         key="potential_savings",
         name="AU Grocery Potential Savings",
         native_unit_of_measurement="AUD",

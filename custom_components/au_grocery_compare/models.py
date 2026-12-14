@@ -14,12 +14,14 @@ class RetailerId(StrEnum):
     WOOLWORTHS = "woolworths"
     COLES = "coles"
     ALDI = "aldi"
+    AMAZON = "amazon"
 
 
 ALL_RETAILERS: tuple[RetailerId, ...] = (
     RetailerId.WOOLWORTHS,
     RetailerId.COLES,
     RetailerId.ALDI,
+    RetailerId.AMAZON,
 )
 
 
@@ -123,6 +125,7 @@ class ProductCandidate:
     applied_discount_pct: float = 0.0
     promo_text: str = ""
     promo_ends_at: str | None = None
+    shipping_note: str = ""
 
     @property
     def effective_price_aud(self) -> float:
@@ -172,6 +175,7 @@ class ProductCandidate:
             "fetched_at": self.fetched_at,
             "promo_text": self.promo_text,
             "promo_ends_at": self.promo_ends_at,
+            "shipping_note": self.shipping_note,
         }
 
     @classmethod
@@ -201,6 +205,7 @@ class ProductCandidate:
             applied_discount_pct=float(data.get("applied_discount_pct", 0.0)),
             promo_text=str(data.get("promo_text") or ""),
             promo_ends_at=data.get("promo_ends_at"),
+            shipping_note=str(data.get("shipping_note") or ""),
         )
 
 

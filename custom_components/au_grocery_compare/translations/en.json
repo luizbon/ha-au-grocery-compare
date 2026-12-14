@@ -20,7 +20,7 @@
     "step": {
       "init": {
         "title": "Providers & Caching",
-        "description": "Set price providers, caching and request throttling. To use Apify, choose Apify as the external provider and enter an Actor ID and API token. [Apify setup guide]({apify_setup_url})\n\nChange stores, postcode, ranking and discounts in Store Options on the dashboard card.",
+        "description": "Set price providers, caching and request throttling. To use Apify, choose Apify as the external provider and enter an Actor ID and API token. [Apify setup guide]({apify_setup_url})\n\nChange stores, postcode, ranking and discounts in Store Options on the dashboard card.\n\nAmazon AU is off until you enable it in Store Options on the card; it always uses Apify (batched, one run per lookup).",
         "data": {
           "cache_ttl_hours": "Price cache TTL (hours)",
           "max_candidates": "Candidates kept per store",
@@ -43,6 +43,17 @@
               "history_retention_months": "Price history kept (months)",
               "deals_notify_service": "Notify service (for example notify.mobile_app_phone)",
               "deals_renotify": "Notify again while a deal stays on"
+            }
+          },
+          "amazon": {
+            "name": "Amazon AU (uses the Apify token above)",
+            "data": {
+              "amazon_actor_id": "Amazon Apify Actor ID (owner~actor-name)",
+              "amazon_domain": "Amazon domain",
+              "amazon_max_items_per_term": "Results fetched per item (cost: about $0.001 each)",
+              "amazon_exclude_terms": "Skip titles containing (comma separated; clear to disable)",
+              "amazon_skip_sponsored": "Skip sponsored results",
+              "amazon_flag_shipping": "Flag that delivery or Prime may apply"
             }
           }
         }

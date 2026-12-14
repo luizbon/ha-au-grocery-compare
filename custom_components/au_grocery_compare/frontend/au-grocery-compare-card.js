@@ -3,11 +3,14 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.4.0";
+const CARD_VERSION = "0.5.0";
 
 const SUGGEST_MIN_CHARS = 3;
 const SUGGEST_DEBOUNCE_MS = 450;
 const SUGGEST_LIMIT = 8;
+const IMAGE_SIZE_DEFAULT = 64;
+const IMAGE_SIZE_MIN = 32;
+const IMAGE_SIZE_MAX = 120;
 
 // [key, label, min, max, step] — limits mirror the server's validation.
 const DISCOUNT_FIELDS = [
@@ -41,9 +44,16 @@ const STORE_META = {
     accent: "#0046ad",
     soft: "rgba(0, 70, 173, 0.14)",
   },
+  amazon: {
+    id: "amazon",
+    label: "Amazon AU",
+    short: "Amazon",
+    accent: "#ff9900",
+    soft: "rgba(255, 153, 0, 0.16)",
+  },
 };
 
-const ALL_STORE_IDS = ["woolworths", "coles", "aldi"];
+const ALL_STORE_IDS = ["woolworths", "coles", "aldi", "amazon"];
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -239,7 +249,7 @@ class AuGroceryCompareCard extends HTMLElement {
     this._unsub = null;
     this._subscribed = false;
     this._activeTab = "shop"; // shop | by_store | compare
-    this._storeFilter = "all"; // all | woolworths | coles | aldi
+    this._storeFilter = "all"; // all | woolworths | coles | aldi | amazon
     this._boughtExpanded = false;
     this._healthOpen = false;
     this._swapSheet = null; // { uid, retailer } | null
@@ -266,7 +276,17 @@ class AuGroceryCompareCard extends HTMLElement {
 
   setConfig(config) {
     this._config = config || {};
+    this._applyImageSize();
     this._render();
+  }
+
+  // Card option `image_size` (px) controls search-result thumbnails; clamped to a sane range.
+  _applyImageSize() {
+    const raw = Number(this._config?.image_size);
+    const size = Number.isFinite(raw) && raw > 0
+      ? Math.min(IMAGE_SIZE_MAX, Math.max(IMAGE_SIZE_MIN, Math.round(raw)))
+      : IMAGE_SIZE_DEFAULT;
+    this.style.setProperty("--agc-result-image-size", `${size}px`);
   }
 
   getCardSize() {
@@ -1430,9 +1450,10 @@ class AuGroceryCompareCard extends HTMLElement {
               ? cand.pack_size_text
               : "",
             unitText,
+            cand.shipping_note ? "+ delivery" : "",
             cand.source === "cache" ? "Cached" : "",
           ]
-        : [cand.name, unitText, cand.source === "cache" ? "Cached" : ""];
+        : [cand.name, unitText, cand.shipping_note ? "+ delivery" : "", cand.source === "cache" ? "Cached" : ""];
       subText = parts.filter(Boolean).map(escapeHtml).join(" · ");
     } else if (isChecking) {
       subText = `Checking ${escapeHtml(this._formatStoreNames(searching))}…`;
@@ -1726,6 +1747,7 @@ class AuGroceryCompareCard extends HTMLElement {
                 <div class="cell-badges">
                   ${special ? `<span class="special-badge">${special}</span>` : ""}
                   ${cand.source === "cache" ? `<span class="cache-badge">Cached</span>` : ""}
+                  ${cand.shipping_note ? `<span class="cache-badge" title="${escapeHtml(cand.shipping_note)}">+ delivery</span>` : ""}
                   ${isWin ? `<span class="win-badge">${winnerLabel}</span>` : ""}
                 </div>
               </button>
@@ -2034,7 +2056,7 @@ class AuGroceryCompareCard extends HTMLElement {
           gap: 10px;
           width: 100%;
           min-height: 52px;
-          padding: 7px 10px;
+          padding: 8px 10px;
           border: none;
           border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.16));
           background: transparent;
@@ -2070,8 +2092,10 @@ class AuGroceryCompareCard extends HTMLElement {
         .suggest-thumb .store-dot { position: absolute; right: -2px; bottom: -2px; }
         .suggest-img {
           display: block;
-          width: 36px;
-          height: 36px;
+          width: var(--agc-result-image-size, 64px);
+          height: var(--agc-result-image-size, 64px);
+          max-width: 30vw;
+          max-height: 30vw;
           border-radius: 8px;
           object-fit: contain;
           background: var(--secondary-background-color, rgba(128,128,128,0.1));

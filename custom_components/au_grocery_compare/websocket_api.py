@@ -32,9 +32,10 @@ from .const import (
     WS_UPDATE_STORE_OPTIONS,
 )
 from .coordinator import GroceryCompareCoordinator
+from .models import ALL_RETAILERS
 from .store_options import STORE_OPTIONS_FIELDS
 
-_RETAILER_VALUES = vol.In(["woolworths", "coles", "aldi"])
+_RETAILER_VALUES = vol.In([str(r) for r in ALL_RETAILERS])
 
 
 def _resolve_coordinator(

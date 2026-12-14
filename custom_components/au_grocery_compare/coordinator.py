@@ -22,6 +22,12 @@ from .const import (
     BYO_MODE_FALLBACK,
     BYO_MODE_NONE,
     BYO_MODE_OVERRIDE,
+    CONF_AMAZON_ACTOR_ID,
+    CONF_AMAZON_DOMAIN,
+    CONF_AMAZON_EXCLUDE_TERMS,
+    CONF_AMAZON_FLAG_SHIPPING,
+    CONF_AMAZON_MAX_ITEMS,
+    CONF_AMAZON_SKIP_SPONSORED,
     CONF_APIFY_ACTOR_ID,
     CONF_BYO_ALDI_MODE,
     CONF_BYO_COLES_MODE,
@@ -41,6 +47,12 @@ from .const import (
     CONF_STALE_FALLBACK_DAYS,
     CONF_STORE_DISCOUNTS,
     CONF_THROTTLE_SECONDS,
+    DEFAULT_AMAZON_ACTOR_ID,
+    DEFAULT_AMAZON_DOMAIN,
+    DEFAULT_AMAZON_EXCLUDE_TERMS,
+    DEFAULT_AMAZON_FLAG_SHIPPING,
+    DEFAULT_AMAZON_MAX_ITEMS,
+    DEFAULT_AMAZON_SKIP_SPONSORED,
     DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
     DEFAULT_DEBOUNCE_SECONDS,
@@ -77,6 +89,7 @@ from .monitor import PriceMonitor
 from .optimizer import optimize_basket
 from .providers import (
     AldiProvider,
+    AmazonProvider,
     ApifyProvider,
     ByoRestProvider,
     ColesProvider,
@@ -95,6 +108,7 @@ _DEFAULT_PRICING_SCOPE: dict[RetailerId, str] = {
     RetailerId.WOOLWORTHS: "postcode",
     RetailerId.COLES: "national",
     RetailerId.ALDI: "national",
+    RetailerId.AMAZON: "national",
 }
 
 
@@ -244,8 +258,29 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         token = str(self._get_opt(CONF_BYO_TOKEN, "")).strip()
         return token or None
 
+    def _build_amazon_provider(self) -> AmazonProvider:
+        return AmazonProvider(
+            async_get_clientsession(self.hass),
+            str(self._get_opt(CONF_AMAZON_ACTOR_ID, DEFAULT_AMAZON_ACTOR_ID)).strip(),
+            self.byo_token or "",
+            domain=str(self._get_opt(CONF_AMAZON_DOMAIN, DEFAULT_AMAZON_DOMAIN)),
+            max_items_per_term=int(self._get_opt(CONF_AMAZON_MAX_ITEMS, DEFAULT_AMAZON_MAX_ITEMS)),
+            exclude_terms=self._get_opt(CONF_AMAZON_EXCLUDE_TERMS, DEFAULT_AMAZON_EXCLUDE_TERMS),
+            skip_sponsored=bool(
+                self._get_opt(CONF_AMAZON_SKIP_SPONSORED, DEFAULT_AMAZON_SKIP_SPONSORED)
+            ),
+            flag_shipping=bool(
+                self._get_opt(CONF_AMAZON_FLAG_SHIPPING, DEFAULT_AMAZON_FLAG_SHIPPING)
+            ),
+            throttler=self._throttlers[RetailerId.AMAZON],
+            timeout_seconds=self.external_timeout_seconds,
+        )
+
     def byo_mode_for(self, retailer: RetailerId) -> str:
         """Return effective external routing ('none', 'fallback', 'override') for a store."""
+        if retailer == RetailerId.AMAZON:
+            # Amazon has no free direct lookup: it always goes through its own Apify actor.
+            return BYO_MODE_OVERRIDE
         mode = self.external_provider_mode
         if mode == EXTERNAL_MODE_DISABLED:
             return BYO_MODE_NONE
@@ -278,6 +313,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
     def build_direct_provider(self, retailer: RetailerId) -> PriceProvider:
         session = async_get_clientsession(self.hass)
         throttler = self._throttlers[retailer]
+        if retailer == RetailerId.AMAZON:
+            return self._build_amazon_provider()
         if retailer == RetailerId.WOOLWORTHS:
             return WoolworthsProvider(session, throttler=throttler)
         if retailer == RetailerId.COLES:
@@ -285,6 +322,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         return AldiProvider(session, throttler=throttler)
 
     def _build_external_provider(self, retailer: RetailerId) -> PriceProvider:
+        if retailer == RetailerId.AMAZON:
+            return self._build_amazon_provider()
         session = async_get_clientsession(self.hass)
         if self.external_provider_mode == EXTERNAL_MODE_APIFY:
             return ApifyProvider(
@@ -313,6 +352,14 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
             )
         byo_mode = self.byo_mode_for(retailer)
+        if retailer == RetailerId.AMAZON:
+            return ProviderHealth(
+                retailer=retailer,
+                status="unchecked" if self.byo_token else "auth_error",
+                last_error=None if self.byo_token else "Amazon AU needs an Apify API token",
+                source="apify",
+                pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
+            )
         if retailer == RetailerId.WOOLWORTHS and byo_mode == BYO_MODE_NONE:
             return ProviderHealth(
                 retailer=retailer,

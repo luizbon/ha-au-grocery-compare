@@ -67,7 +67,7 @@ class FakeShadowRoot {{
 }}
 
 class FakeHTMLElement {{
-  constructor() {{ this._shadow = null; }}
+  constructor() {{ this._shadow = null; this.style = {{ setProperty() {{}} }}; }}
   attachShadow() {{ this._shadow = new FakeShadowRoot(); return this._shadow; }}
   get shadowRoot() {{ return this._shadow; }}
 }}
@@ -261,7 +261,7 @@ card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
 // 5. Apify provider health badge & version check
-assert.equal(mod.CARD_VERSION, "0.4.0", "CARD_VERSION must be bumped to 0.4.0");
+assert.equal(mod.CARD_VERSION, "0.5.0", "CARD_VERSION must be bumped to 0.5.0");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
@@ -407,8 +407,8 @@ assert.ok(!ui.html().includes("options-backdrop"), "main card stays uncluttered"
 ui.$("#btn-store-options").fire("click");
 assert.ok(ui.$("#options-backdrop"));
 assert.equal(ui.$("#opt-postcode").value, "2000");
-assert.equal(ui.$$("[data-opt-enabled]").length, 3);
-assert.equal(ui.$$("[data-opt-field]").length, 18);
+assert.equal(ui.$$("[data-opt-enabled]").length, 4);
+assert.equal(ui.$$("[data-opt-field]").length, 24);
 assert.ok(!/token|apify|byo_/i.test(ui.card.shadowRoot.innerHTML.split('id="options-backdrop"')[1]
   .replace(/<p class="opt-note">.*?<\\/p>/s, "")), "no provider or secret inputs");
 
@@ -537,6 +537,23 @@ pending.at(-1).resolve(row("Late bread"));
 await sleep(5);
 assert.ok(!ui.html().includes("Late bread"));
 assert.ok(!ui.html().includes('class="suggest-list"'));
+""")
+
+
+def test_result_image_size_is_configurable_and_clamped() -> None:
+    """The image_size card option drives the thumbnail CSS variable, with a larger default."""
+    _run_card_scenario("""
+const ui = await mountCard(CARD);
+const size = () => ui.card.styleProps["--agc-result-image-size"];
+assert.equal(size(), "64px", "default is larger than the old 36px");
+ui.card.setConfig({ image_size: 90 });
+assert.equal(size(), "90px");
+ui.card.setConfig({ image_size: 5 });
+assert.equal(size(), "32px", "clamped to minimum");
+ui.card.setConfig({ image_size: 999 });
+assert.equal(size(), "120px", "clamped to maximum");
+ui.card.setConfig({ image_size: "bad" });
+assert.equal(size(), "64px");
 """)
 
 

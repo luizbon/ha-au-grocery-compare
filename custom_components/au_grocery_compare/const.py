@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -52,6 +52,27 @@ DEFAULT_EXTERNAL_TIMEOUT_SECONDS = 35
 DEFAULT_MAX_CACHE_ENTRIES = 500
 DEFAULT_DEBOUNCE_SECONDS = 0.75
 DEFAULT_APIFY_ACTOR_ID = "serenido~au-supermarket-prices"
+
+# Amazon AU (optional Apify-backed provider; off unless "amazon" is in the enabled stores)
+CONF_AMAZON_ACTOR_ID = "amazon_actor_id"
+CONF_AMAZON_DOMAIN = "amazon_domain"
+CONF_AMAZON_MAX_ITEMS = "amazon_max_items_per_term"
+CONF_AMAZON_EXCLUDE_TERMS = "amazon_exclude_terms"
+CONF_AMAZON_SKIP_SPONSORED = "amazon_skip_sponsored"
+CONF_AMAZON_FLAG_SHIPPING = "amazon_flag_shipping"
+DEFAULT_AMAZON_ACTOR_ID = "gio21~amazon-search"
+DEFAULT_AMAZON_DOMAIN = "amazon.com.au"
+DEFAULT_AMAZON_MAX_ITEMS = 8
+AMAZON_MAX_ITEMS_RANGE = (3, 30)
+DEFAULT_AMAZON_SKIP_SPONSORED = True
+DEFAULT_AMAZON_FLAG_SHIPPING = True
+# Amazon search returns non-grocery noise; drop titles containing any of these (editable)
+DEFAULT_AMAZON_EXCLUDE_TERMS = (
+    "case, cover, charger, cable, adapter, toy, doll, book, dvd, poster, sticker, "
+    "decor, costume, game, sample, refill kit, 3d print, phone, laptop, headphone, "
+    "supplement, vitamin, protein powder"
+)
+AMAZON_SHIPPING_NOTE = "Delivery or Prime may apply"
 
 # Ranking modes
 RANKING_UNIT_PRICE = "unit_price"
@@ -122,6 +143,7 @@ RETAILER_LABELS: dict[str, str] = {
     "woolworths": "Woolworths",
     "coles": "Coles",
     "aldi": "ALDI",
+    "amazon": "Amazon AU",
 }
 
 # Deals watch list & monitor

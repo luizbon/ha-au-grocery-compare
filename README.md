@@ -1,6 +1,6 @@
 # AU Grocery Compare for Home Assistant
 
-Compare Australian supermarket prices across **Woolworths**, **Coles**, and **ALDI** directly inside Home Assistant — calculate whether splitting your shop saves money, pin your preferred brands, and switch to a touch-friendly **In-Store Shopping View** while walking the aisles.
+Compare Australian supermarket prices across **Woolworths**, **Coles**, **ALDI** and (optionally) **Amazon AU** directly inside Home Assistant — calculate whether splitting your shop saves money, pin your preferred brands, and switch to a touch-friendly **In-Store Shopping View** while walking the aisles.
 
 One Home Assistant Marketplace (formerly HACS) install gives you **both** the custom integration (`au_grocery_compare`) and the bundled, zero-build Lovelace dashboard card (`au-grocery-compare-card`).
 
@@ -88,7 +88,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.4.0` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.5.0` as a JavaScript module resource.)*
 
 ---
 
@@ -178,6 +178,16 @@ For example, a store's 5% always-on discount takes a $200 matched basket to $190
 **Apply for this trip** includes the voucher in the split and Shop estimates for items assigned to that store. Its cap is shared across remaining and bought items. Compare and the single-store summary tile show the estimate for buying the matched remaining basket at that store. Use **By Store** to change item assignments. Tap **Mark used** when you redeem the voucher. This clears the trip toggle and records its use through restarts and **Clear bought**. Open the header status popover to see the next reset date or tap **Undo used**. The next reset date restores availability automatically, and you can apply the voucher again for a new shop.
 
 ---
+
+## Amazon AU (optional)
+
+Amazon AU sells many pantry and grocery items. It is **off by default**: enable **Amazon AU** under the card's **Store Options**, and add your Apify API token (see [Set up Apify](#set-up-apify); the same token is used).
+
+- **Source:** a configurable Apify search Actor, default `gio21~amazon-search` with domain `amazon.com.au` (Options → **Amazon AU**). Amazon has no free direct lookup and is never used for typing suggestions.
+- **Cost:** one batched Actor run per lookup (all terms together) and about US$0.001 per result. **Results fetched per item** (default 8) caps the spend; the monthly run cap for the deals monitor also applies.
+- **Grocery filtering:** the Actor returns no category, so results are filtered by relevance to your search words, an editable **skip titles containing** list (defaults remove cases, chargers, toys, supplements and similar), and optionally sponsored rows.
+- **Unit price:** read from the title where it states a size or multipack (for example `1 Litre (Pack of 3)` becomes `$2.20 / L`); items without a stated size are ranked by pack price only.
+- **Delivery and Prime:** the Actor does not report Prime or delivery fees, so prices exclude delivery and are labelled **+ delivery** (switch off with **Flag that delivery or Prime may apply**). Amazon's sale or list price is not shown as a special.
 
 ## Set up Apify
 
