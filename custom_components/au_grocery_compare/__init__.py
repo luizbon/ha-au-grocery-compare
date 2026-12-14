@@ -25,11 +25,12 @@ from .const import (
     SERVICE_REFRESH_PRICES,
 )
 from .coordinator import GroceryCompareCoordinator
+from .models import ALL_RETAILERS
 from .websocket_api import async_register_websocket_commands
 
 _LOGGER = logging.getLogger(__name__)
 
-_RETAILER_SCHEMA = vol.In(["woolworths", "coles", "aldi"])
+_RETAILER_SCHEMA = vol.In([str(r) for r in ALL_RETAILERS])
 
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:

@@ -251,6 +251,7 @@ async def test_options_flow_holds_backend_settings_only_and_keeps_store_options(
         CONF_BYO_URL,
         CONF_BYO_TOKEN,
         "monitor",
+        "amazon",
     }
     result = await hass.config_entries.options.async_configure(form["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -281,6 +282,14 @@ def test_options_translations_match_the_single_step(filename: str) -> None:
         "history_retention_months",
         "deals_notify_service",
         "deals_renotify",
+    }
+    assert set(options["step"]["init"]["sections"]["amazon"]["data"]) == {
+        "amazon_actor_id",
+        "amazon_domain",
+        "amazon_max_items_per_term",
+        "amazon_exclude_terms",
+        "amazon_skip_sponsored",
+        "amazon_flag_shipping",
     }
     assert set(options["error"]) == {
         "invalid_apify_actor",

@@ -18,6 +18,13 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import selector
 
 from .const import (
+    AMAZON_MAX_ITEMS_RANGE,
+    CONF_AMAZON_ACTOR_ID,
+    CONF_AMAZON_DOMAIN,
+    CONF_AMAZON_EXCLUDE_TERMS,
+    CONF_AMAZON_FLAG_SHIPPING,
+    CONF_AMAZON_MAX_ITEMS,
+    CONF_AMAZON_SKIP_SPONSORED,
     CONF_APIFY_ACTOR_ID,
     CONF_BYO_ENABLED,
     CONF_BYO_TOKEN,
@@ -40,6 +47,12 @@ from .const import (
     CONF_THROTTLE_SECONDS,
     DEALS_MIN_DISCOUNT_PCT_RANGE,
     DEALS_MONTHLY_RUN_CAP_MAX,
+    DEFAULT_AMAZON_ACTOR_ID,
+    DEFAULT_AMAZON_DOMAIN,
+    DEFAULT_AMAZON_EXCLUDE_TERMS,
+    DEFAULT_AMAZON_FLAG_SHIPPING,
+    DEFAULT_AMAZON_MAX_ITEMS,
+    DEFAULT_AMAZON_SKIP_SPONSORED,
     DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
     DEFAULT_DEALS_MIN_DISCOUNT_PCT,
@@ -73,6 +86,7 @@ _STORE_OPTIONS = [
     selector.SelectOptionDict(value="woolworths", label="Woolworths"),
     selector.SelectOptionDict(value="coles", label="Coles"),
     selector.SelectOptionDict(value="aldi", label="ALDI"),
+    selector.SelectOptionDict(value="amazon", label="Amazon AU (needs Apify token)"),
 ]
 
 _EXTERNAL_MODE_OPTIONS = [
@@ -98,6 +112,7 @@ _ROUTING_OPTIONS = [
 
 
 MONITOR_SECTION = "monitor"
+AMAZON_SECTION = "amazon"
 _NOTIFY_SERVICE_RE = re.compile(r"^notify\.[a-z0-9_]+$")
 
 
@@ -276,6 +291,59 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
             }
         )
 
+    def _amazon_settings(self, amazon: dict[str, Any]) -> dict[str, Any]:
+        """Validated Amazon AU options, falling back to what is saved."""
+
+        def pick(key: str, default: Any) -> Any:
+            return amazon.get(key, self._current(key, default))
+
+        actor = normalize_apify_actor_id(str(pick(CONF_AMAZON_ACTOR_ID, DEFAULT_AMAZON_ACTOR_ID)))
+        return {
+            CONF_AMAZON_ACTOR_ID: actor or DEFAULT_AMAZON_ACTOR_ID,
+            CONF_AMAZON_DOMAIN: str(pick(CONF_AMAZON_DOMAIN, DEFAULT_AMAZON_DOMAIN)).strip(),
+            CONF_AMAZON_MAX_ITEMS: int(pick(CONF_AMAZON_MAX_ITEMS, DEFAULT_AMAZON_MAX_ITEMS)),
+            CONF_AMAZON_EXCLUDE_TERMS: str(
+                pick(CONF_AMAZON_EXCLUDE_TERMS, DEFAULT_AMAZON_EXCLUDE_TERMS)
+            ),
+            CONF_AMAZON_SKIP_SPONSORED: bool(
+                pick(CONF_AMAZON_SKIP_SPONSORED, DEFAULT_AMAZON_SKIP_SPONSORED)
+            ),
+            CONF_AMAZON_FLAG_SHIPPING: bool(
+                pick(CONF_AMAZON_FLAG_SHIPPING, DEFAULT_AMAZON_FLAG_SHIPPING)
+            ),
+        }
+
+    def _amazon_schema(self) -> vol.Schema:
+        def cur(key: str, default: Any) -> Any:
+            return self._current(key, default)
+
+        return vol.Schema(
+            {
+                vol.Required(
+                    CONF_AMAZON_ACTOR_ID, default=cur(CONF_AMAZON_ACTOR_ID, DEFAULT_AMAZON_ACTOR_ID)
+                ): str,
+                vol.Required(
+                    CONF_AMAZON_DOMAIN, default=cur(CONF_AMAZON_DOMAIN, DEFAULT_AMAZON_DOMAIN)
+                ): str,
+                vol.Required(
+                    CONF_AMAZON_MAX_ITEMS,
+                    default=cur(CONF_AMAZON_MAX_ITEMS, DEFAULT_AMAZON_MAX_ITEMS),
+                ): _number(*AMAZON_MAX_ITEMS_RANGE),
+                vol.Optional(
+                    CONF_AMAZON_EXCLUDE_TERMS,
+                    default=cur(CONF_AMAZON_EXCLUDE_TERMS, DEFAULT_AMAZON_EXCLUDE_TERMS),
+                ): selector.TextSelector(selector.TextSelectorConfig(multiline=True)),
+                vol.Required(
+                    CONF_AMAZON_SKIP_SPONSORED,
+                    default=cur(CONF_AMAZON_SKIP_SPONSORED, DEFAULT_AMAZON_SKIP_SPONSORED),
+                ): bool,
+                vol.Required(
+                    CONF_AMAZON_FLAG_SHIPPING,
+                    default=cur(CONF_AMAZON_FLAG_SHIPPING, DEFAULT_AMAZON_FLAG_SHIPPING),
+                ): bool,
+            }
+        )
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Manage provider, secret and caching settings (store options live on the card)."""
         errors: dict[str, str] = {}
@@ -296,9 +364,13 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
             monitor = user_input.get(MONITOR_SECTION, {})
             notify_service = str(monitor.get(CONF_DEALS_NOTIFY_SERVICE, "")).strip()
 
+            amazon = user_input.get(AMAZON_SECTION, {})
             errors = _provider_errors(
                 ext_mode, normalized_actor, effective_token, byo_url, notify_service
             )
+            amazon_actor = amazon.get(CONF_AMAZON_ACTOR_ID)
+            if not errors and amazon_actor and not normalize_apify_actor_id(str(amazon_actor)):
+                errors = {AMAZON_SECTION: "invalid_apify_actor"}
             if not errors:
                 saved = {
                     **self.config_entry.options,
@@ -313,6 +385,7 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                     CONF_BYO_URL: byo_url,
                     CONF_BYO_TOKEN: effective_token,
                     **self._monitor_settings(monitor, notify_service),
+                    **self._amazon_settings(amazon),
                 }
                 return self.async_create_entry(title="", data=saved)
 
@@ -425,6 +498,7 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
                 ),
                 vol.Optional(MONITOR_SECTION): section(self._monitor_schema(), {"collapsed": True}),
+                vol.Optional(AMAZON_SECTION): section(self._amazon_schema(), {"collapsed": True}),
             }
         )
         return self.async_show_form(

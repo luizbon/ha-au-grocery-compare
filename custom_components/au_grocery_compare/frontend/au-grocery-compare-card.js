@@ -44,9 +44,16 @@ const STORE_META = {
     accent: "#0046ad",
     soft: "rgba(0, 70, 173, 0.14)",
   },
+  amazon: {
+    id: "amazon",
+    label: "Amazon AU",
+    short: "Amazon",
+    accent: "#ff9900",
+    soft: "rgba(255, 153, 0, 0.16)",
+  },
 };
 
-const ALL_STORE_IDS = ["woolworths", "coles", "aldi"];
+const ALL_STORE_IDS = ["woolworths", "coles", "aldi", "amazon"];
 
 export function escapeHtml(value) {
   return String(value ?? "")
@@ -242,7 +249,7 @@ class AuGroceryCompareCard extends HTMLElement {
     this._unsub = null;
     this._subscribed = false;
     this._activeTab = "shop"; // shop | by_store | compare
-    this._storeFilter = "all"; // all | woolworths | coles | aldi
+    this._storeFilter = "all"; // all | woolworths | coles | aldi | amazon
     this._boughtExpanded = false;
     this._healthOpen = false;
     this._swapSheet = null; // { uid, retailer } | null
@@ -1443,9 +1450,10 @@ class AuGroceryCompareCard extends HTMLElement {
               ? cand.pack_size_text
               : "",
             unitText,
+            cand.shipping_note ? "+ delivery" : "",
             cand.source === "cache" ? "Cached" : "",
           ]
-        : [cand.name, unitText, cand.source === "cache" ? "Cached" : ""];
+        : [cand.name, unitText, cand.shipping_note ? "+ delivery" : "", cand.source === "cache" ? "Cached" : ""];
       subText = parts.filter(Boolean).map(escapeHtml).join(" · ");
     } else if (isChecking) {
       subText = `Checking ${escapeHtml(this._formatStoreNames(searching))}…`;
@@ -1739,6 +1747,7 @@ class AuGroceryCompareCard extends HTMLElement {
                 <div class="cell-badges">
                   ${special ? `<span class="special-badge">${special}</span>` : ""}
                   ${cand.source === "cache" ? `<span class="cache-badge">Cached</span>` : ""}
+                  ${cand.shipping_note ? `<span class="cache-badge" title="${escapeHtml(cand.shipping_note)}">+ delivery</span>` : ""}
                   ${isWin ? `<span class="win-badge">${winnerLabel}</span>` : ""}
                 </div>
               </button>
