@@ -14,6 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.au_grocery_compare.const import (
     BYO_MODE_FALLBACK,
     CONF_APIFY_ACTOR_ID,
+    CONF_APIFY_TOKEN,
     CONF_BYO_COLES_MODE,
     CONF_BYO_ENABLED,
     CONF_BYO_TOKEN,
@@ -162,7 +163,7 @@ async def test_routing_woolworths_only_keeps_aldi_and_coles_direct_and_caches_ap
             CONF_CACHE_TTL_HOURS: 12,
             CONF_EXTERNAL_PROVIDER_MODE: EXTERNAL_MODE_APIFY,
             CONF_APIFY_ACTOR_ID: "serenido~au-supermarket-prices",
-            CONF_BYO_TOKEN: token,
+            CONF_APIFY_TOKEN: token,
             CONF_EXTERNAL_ROUTING: ROUTING_WOOLWORTHS_ONLY,
             CONF_EXTERNAL_TIMEOUT_SECONDS: 35,
         },
@@ -260,7 +261,7 @@ async def test_routing_blocked_fallback_and_all_enabled(hass: HomeAssistant) -> 
             CONF_THROTTLE_SECONDS: 0.0,
             CONF_EXTERNAL_PROVIDER_MODE: EXTERNAL_MODE_APIFY,
             CONF_APIFY_ACTOR_ID: "serenido~au-supermarket-prices",
-            CONF_BYO_TOKEN: "apify_test_token",
+            CONF_APIFY_TOKEN: "apify_test_token",
             CONF_EXTERNAL_ROUTING: ROUTING_BLOCKED_FALLBACK,
         },
     )
@@ -324,7 +325,7 @@ async def test_routing_blocked_fallback_and_all_enabled(hass: HomeAssistant) -> 
             CONF_THROTTLE_SECONDS: 0.0,
             CONF_EXTERNAL_PROVIDER_MODE: EXTERNAL_MODE_APIFY,
             CONF_APIFY_ACTOR_ID: "serenido~au-supermarket-prices",
-            CONF_BYO_TOKEN: "apify_test_token",
+            CONF_APIFY_TOKEN: "apify_test_token",
             CONF_EXTERNAL_ROUTING: ROUTING_ALL_ENABLED,
         },
     )

@@ -18,7 +18,7 @@ from custom_components.au_grocery_compare.const import (
     CONF_AMAZON_EXCLUDE_TERMS,
     CONF_AMAZON_FLAG_SHIPPING,
     CONF_AMAZON_MAX_ITEMS,
-    CONF_BYO_TOKEN,
+    CONF_APIFY_TOKEN,
     CONF_CACHE_TTL_HOURS,
     CONF_ENABLED_STORES,
     CONF_LIST_NAME,
@@ -197,7 +197,7 @@ def _entry(stores: list[str], **options: object) -> MockConfigEntry:
         options={
             CONF_THROTTLE_SECONDS: 0.0,
             CONF_CACHE_TTL_HOURS: 12,
-            CONF_BYO_TOKEN: TOKEN,
+            CONF_APIFY_TOKEN: TOKEN,
             **options,
         },
     )

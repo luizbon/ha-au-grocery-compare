@@ -20,7 +20,7 @@
     "step": {
       "init": {
         "title": "Providers & Caching",
-        "description": "Set price providers, caching and request throttling. To use Apify, choose Apify as the external provider and enter an Actor ID and API token. [Apify setup guide]({apify_setup_url})\n\nChange stores, postcode, ranking and discounts in Store Options on the dashboard card.\n\nAmazon AU is off until you enable it in Store Options on the card; it always uses Apify (batched, one run per lookup).",
+        "description": "Set price providers, caching and request throttling. To use Apify, choose Apify as the external provider and enter an Actor ID and API token. [Apify setup guide]({apify_setup_url})\n\nChange stores, postcode, ranking and discounts in Store Options on the dashboard card.\n\nAmazon AU is off until you enable it in Store Options on the card; it always uses Apify with the Apify token (one run per lookup, counted against the monthly run cap).",
         "data": {
           "cache_ttl_hours": "Price cache TTL (hours)",
           "max_candidates": "Candidates kept per store",
@@ -30,7 +30,10 @@
           "external_timeout_seconds": "External provider timeout (seconds)",
           "apify_actor_id": "Apify Actor ID (owner~actor-name)",
           "byo_url": "Custom REST endpoint URL (http:// or https://)",
-          "byo_token": "Apify / Custom REST API token (leave blank to keep existing)"
+          "apify_token": "Apify API token (leave blank to keep the saved one; sent only to Apify)",
+          "clear_apify_token": "Remove the saved Apify API token",
+          "byo_token": "Custom REST bearer token (leave blank to keep the saved one; sent only to your endpoint URL)",
+          "clear_byo_token": "Remove the saved Custom REST token"
         },
         "sections": {
           "monitor": {
@@ -39,14 +42,14 @@
               "monitor_check_time": "Daily check time",
               "monitor_check_days": "Check every (days)",
               "deals_min_discount_pct": "Minimum discount for a deal (%)",
-              "deals_monthly_run_cap": "Monthly Apify run cap",
+              "deals_monthly_run_cap": "Monthly external run cap (all billed Apify / Custom REST runs)",
               "history_retention_months": "Price history kept (months)",
               "deals_notify_service": "Notify service (for example notify.mobile_app_phone)",
               "deals_renotify": "Notify again while a deal stays on"
             }
           },
           "amazon": {
-            "name": "Amazon AU (uses the Apify token above)",
+            "name": "Amazon AU (uses the Apify token)",
             "data": {
               "amazon_actor_id": "Amazon Apify Actor ID (owner~actor-name)",
               "amazon_domain": "Amazon domain",

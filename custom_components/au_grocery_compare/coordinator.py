@@ -30,6 +30,7 @@ from .const import (
     CONF_AMAZON_MAX_ITEMS,
     CONF_AMAZON_SKIP_SPONSORED,
     CONF_APIFY_ACTOR_ID,
+    CONF_APIFY_TOKEN,
     CONF_BYO_ALDI_MODE,
     CONF_BYO_COLES_MODE,
     CONF_BYO_ENABLED,
@@ -37,6 +38,7 @@ from .const import (
     CONF_BYO_URL,
     CONF_BYO_WOOLWORTHS_MODE,
     CONF_CACHE_TTL_HOURS,
+    CONF_DEALS_MONTHLY_RUN_CAP,
     CONF_ENABLED_STORES,
     CONF_EXTERNAL_PROVIDER_MODE,
     CONF_EXTERNAL_ROUTING,
@@ -57,6 +59,7 @@ from .const import (
     DEFAULT_AMAZON_SKIP_SPONSORED,
     DEFAULT_APIFY_ACTOR_ID,
     DEFAULT_CACHE_TTL_HOURS,
+    DEFAULT_DEALS_MONTHLY_RUN_CAP,
     DEFAULT_DEBOUNCE_SECONDS,
     DEFAULT_ENABLED_STORES,
     DEFAULT_EXTERNAL_TIMEOUT_SECONDS,
@@ -255,16 +258,75 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         return str(self._get_opt(CONF_BYO_URL, "")).strip()
 
     @property
+    def apify_token(self) -> str | None:
+        """Apify API token; only ever sent to Apify (kept internal, never sent to the frontend)."""
+        token = str(self._get_opt(CONF_APIFY_TOKEN, "")).strip()
+        return token or None
+
+    @property
     def byo_token(self) -> str | None:
-        """Configured Apify / Custom REST bearer token (kept internal; never exposed to frontend)."""
+        """Custom REST bearer token; only ever sent to the configured endpoint URL."""
         token = str(self._get_opt(CONF_BYO_TOKEN, "")).strip()
         return token or None
+
+    # ---- external run accounting (shared by the monitor and live lookups) --------------------
+    @property
+    def external_run_cap(self) -> int:
+        """Maximum external provider runs per calendar month (0 pauses all billed runs)."""
+        return max(0, int(self._get_opt(CONF_DEALS_MONTHLY_RUN_CAP, DEFAULT_DEALS_MONTHLY_RUN_CAP)))
+
+    @property
+    def external_runs_used(self) -> int:
+        """External provider runs started this calendar month."""
+        runs = self.store.monitor_state.get("runs", {})
+        return int(runs.get("count", 0)) if runs.get("period") == self._run_period() else 0
+
+    @staticmethod
+    def _run_period() -> str:
+        return dt_util.now().strftime("%Y-%m")
+
+    def consume_external_run(self) -> bool:
+        """Count one external run against the monthly cap; False when the cap is reached."""
+        if self.external_runs_used >= self.external_run_cap:
+            return False
+        self.store.monitor_state["runs"] = {
+            "period": self._run_period(),
+            "count": self.external_runs_used + 1,
+        }
+        return True
+
+    def _capped_result(self, retailer: RetailerId) -> ProviderResult:
+        return ProviderResult(
+            retailer=retailer,
+            status="quota_exceeded",
+            error=(
+                f"Monthly external run cap reached ({self.external_run_cap}); "
+                "raise it in Options Flow"
+            ),
+            source=(
+                "apify"
+                if retailer == RetailerId.AMAZON
+                or self.external_provider_mode == EXTERNAL_MODE_APIFY
+                else "byo"
+            ),
+            pricing_scope="postcode",
+        )
+
+    async def _search_external(
+        self, retailer: RetailerId, query: str, postcode: str
+    ) -> ProviderResult:
+        """One billed external lookup, counted against the monthly cap."""
+        if not self.consume_external_run():
+            return self._capped_result(retailer)
+        return await self._build_external_provider(retailer).search(
+            query, postcode, self.max_candidates
+        )
 
     def _build_amazon_provider(self) -> AmazonProvider:
         return AmazonProvider(
             async_get_clientsession(self.hass),
             str(self._get_opt(CONF_AMAZON_ACTOR_ID, DEFAULT_AMAZON_ACTOR_ID)).strip(),
-            self.byo_token or "",
+            self.apify_token or "",
             domain=str(self._get_opt(CONF_AMAZON_DOMAIN, DEFAULT_AMAZON_DOMAIN)),
             max_items_per_term=int(self._get_opt(CONF_AMAZON_MAX_ITEMS, DEFAULT_AMAZON_MAX_ITEMS)),
             exclude_terms=self._get_opt(CONF_AMAZON_EXCLUDE_TERMS, DEFAULT_AMAZON_EXCLUDE_TERMS),
@@ -289,7 +351,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             return BYO_MODE_NONE
         if mode == EXTERNAL_MODE_CUSTOM_REST and not self.byo_url:
             return BYO_MODE_NONE
-        if mode == EXTERNAL_MODE_APIFY and (not self.apify_actor_id or not self.byo_token):
+        if mode == EXTERNAL_MODE_APIFY and (not self.apify_actor_id or not self.apify_token):
             return BYO_MODE_NONE
 
         # Legacy v0.1.0/v0.1.1 per-store override keys when external_provider_mode wasn't set yet
@@ -333,7 +395,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 session=session,
                 retailer=retailer,
                 actor_id=self.apify_actor_id,
-                token=self.byo_token or "",
+                token=self.apify_token or "",
                 throttler=self._throttlers[retailer],
                 timeout_seconds=self.external_timeout_seconds,
             )
@@ -358,8 +420,8 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         if retailer == RetailerId.AMAZON:
             return ProviderHealth(
                 retailer=retailer,
-                status="unchecked" if self.byo_token else "auth_error",
-                last_error=None if self.byo_token else "Amazon AU needs an Apify API token",
+                status="unchecked" if self.apify_token else "auth_error",
+                last_error=None if self.apify_token else "Amazon AU needs an Apify API token",
                 source="apify",
                 pricing_scope=_DEFAULT_PRICING_SCOPE[retailer],
             )
@@ -423,7 +485,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
     async def _async_update_data(self) -> BasketSummary:
         """Periodic background refresh honoring cache TTL."""
-        await self.async_refresh_prices(force=False)
+        await self.async_refresh_prices(force=False, automatic=True)
         return self.summary
 
     def add_ws_listener(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
@@ -784,7 +846,9 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
 
         self._debounce_handle = self.hass.loop.call_later(DEFAULT_DEBOUNCE_SECONDS, _trigger)
 
-    async def _async_lookup_uids(self, uids: list[str], *, force: bool) -> None:
+    async def _async_lookup_uids(
+        self, uids: list[str], *, force: bool, automatic: bool = False
+    ) -> None:
         async with self._lookup_lock:
             for uid in uids:
                 item = self.store.get_item(uid)
@@ -792,7 +856,9 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                 if item is None or item.bought:
                     self._searching_stores.pop(uid, None)
                     continue
-                await self._async_lookup_item(item, force=force, skip_stores=skip_stores)
+                await self._async_lookup_item(
+                    item, force=force, skip_stores=skip_stores, automatic=automatic
+                )
                 await self.store.async_save()
 
     async def _fetch_for_retailer(
@@ -802,8 +868,13 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         normalized_query: str,
         *,
         force: bool,
+        automatic: bool = False,
     ) -> list[ProductCandidate]:
-        """Fetch candidates for one retailer with fresh/stale cache and BYO fallback."""
+        """Fetch candidates for one retailer with fresh/stale cache and BYO fallback.
+
+        Billed external runs never start from the automatic cache-TTL refresh: it serves the
+        cache for those stores (the daily monitor does the batched, capped refresh instead).
+        """
         now_iso = datetime.now(UTC).isoformat()
         postcode = self.postcode
         byo_mode = self.byo_mode_for(retailer)
@@ -842,18 +913,27 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
                     return suggested
 
         result: ProviderResult
-        if byo_mode == BYO_MODE_OVERRIDE:
-            result = await self._build_external_provider(retailer).search(
-                query, postcode, self.max_candidates
+        if byo_mode == BYO_MODE_OVERRIDE and automatic:
+            stale, _ = self.store.get_cache(
+                retailer,
+                postcode,
+                normalized_query,
+                ttl_hours=self.cache_ttl_hours,
+                stale_days=self.stale_fallback_days,
             )
+            return [c.as_cached() for c in stale] if stale else []
+        if byo_mode == BYO_MODE_OVERRIDE:
+            result = await self._search_external(retailer, query, postcode)
         else:
             result = await self.build_direct_provider(retailer).search(
                 query, postcode, self.max_candidates
             )
-            if byo_mode == BYO_MODE_FALLBACK and (result.status != "ok" or not result.candidates):
-                ext_result = await self._build_external_provider(retailer).search(
-                    query, postcode, self.max_candidates
-                )
+            if (
+                byo_mode == BYO_MODE_FALLBACK
+                and not automatic
+                and (result.status != "ok" or not result.candidates)
+            ):
+                ext_result = await self._search_external(retailer, query, postcode)
                 if ext_result.status == "ok" or ext_result.status in {
                     "auth_error",
                     "quota_exceeded",
@@ -898,6 +978,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         *,
         force: bool,
         skip_stores: set[RetailerId] | None = None,
+        automatic: bool = False,
     ) -> None:
         """Fetch and rank candidates across enabled stores, broadcasting progressively per store."""
         stores = self.enabled_stores
@@ -927,7 +1008,11 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         ) -> tuple[RetailerId, list[ProductCandidate] | BaseException]:
             try:
                 found = await self._fetch_for_retailer(
-                    store, item.search_query, item.normalized_query, force=force
+                    store,
+                    item.search_query,
+                    item.normalized_query,
+                    force=force,
+                    automatic=automatic,
                 )
                 return store, found
             except BaseException as err:
@@ -1249,8 +1334,12 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
         *,
         uid: str | None = None,
         force: bool = False,
+        automatic: bool = False,
     ) -> None:
-        """Refresh prices for a single item or all active items."""
+        """Refresh prices for a single item or all active items.
+
+        ``automatic`` is the background cache-TTL refresh: it never starts billed external runs.
+        """
         if uid is not None:
             uids = [uid]
         else:
@@ -1263,4 +1352,4 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             if item is not None and not item.bought:
                 self._searching_stores[item_uid] = list(self.enabled_stores)
         self._broadcast_update()
-        await self._async_lookup_uids(uids, force=force)
+        await self._async_lookup_uids(uids, force=force, automatic=automatic)
