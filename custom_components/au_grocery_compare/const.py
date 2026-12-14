@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "au_grocery_compare"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 
 PLATFORMS: list[Platform] = [Platform.TODO, Platform.SENSOR]
 
@@ -66,6 +66,8 @@ DEFAULT_AMAZON_MAX_ITEMS = 8
 AMAZON_MAX_ITEMS_RANGE = (3, 30)
 DEFAULT_AMAZON_SKIP_SPONSORED = True
 DEFAULT_AMAZON_FLAG_SHIPPING = True
+CONF_AMAZON_ASSUME_PRIME = "amazon_assume_prime"
+DEFAULT_AMAZON_ASSUME_PRIME = False
 # Amazon search returns non-grocery noise; drop titles containing any of these (editable)
 DEFAULT_AMAZON_EXCLUDE_TERMS = (
     "case, cover, charger, cable, adapter, toy, doll, book, dvd, poster, sticker, "
@@ -73,6 +75,7 @@ DEFAULT_AMAZON_EXCLUDE_TERMS = (
     "supplement, vitamin, protein powder"
 )
 AMAZON_SHIPPING_NOTE = "Delivery or Prime may apply"
+AMAZON_PRIME_NOTE = "Delivery treated as free (Prime)"
 
 # Ranking modes
 RANKING_UNIT_PRICE = "unit_price"

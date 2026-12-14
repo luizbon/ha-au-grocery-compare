@@ -20,6 +20,7 @@ from homeassistant.helpers import selector
 from .const import (
     AMAZON_MAX_ITEMS_RANGE,
     CONF_AMAZON_ACTOR_ID,
+    CONF_AMAZON_ASSUME_PRIME,
     CONF_AMAZON_DOMAIN,
     CONF_AMAZON_EXCLUDE_TERMS,
     CONF_AMAZON_FLAG_SHIPPING,
@@ -48,6 +49,7 @@ from .const import (
     DEALS_MIN_DISCOUNT_PCT_RANGE,
     DEALS_MONTHLY_RUN_CAP_MAX,
     DEFAULT_AMAZON_ACTOR_ID,
+    DEFAULT_AMAZON_ASSUME_PRIME,
     DEFAULT_AMAZON_DOMAIN,
     DEFAULT_AMAZON_EXCLUDE_TERMS,
     DEFAULT_AMAZON_FLAG_SHIPPING,
@@ -311,6 +313,9 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
             CONF_AMAZON_FLAG_SHIPPING: bool(
                 pick(CONF_AMAZON_FLAG_SHIPPING, DEFAULT_AMAZON_FLAG_SHIPPING)
             ),
+            CONF_AMAZON_ASSUME_PRIME: bool(
+                pick(CONF_AMAZON_ASSUME_PRIME, DEFAULT_AMAZON_ASSUME_PRIME)
+            ),
         }
 
     def _amazon_schema(self) -> vol.Schema:
@@ -340,6 +345,10 @@ class AuGroceryCompareOptionsFlow(OptionsFlowWithReload):
                 vol.Required(
                     CONF_AMAZON_FLAG_SHIPPING,
                     default=cur(CONF_AMAZON_FLAG_SHIPPING, DEFAULT_AMAZON_FLAG_SHIPPING),
+                ): bool,
+                vol.Required(
+                    CONF_AMAZON_ASSUME_PRIME,
+                    default=cur(CONF_AMAZON_ASSUME_PRIME, DEFAULT_AMAZON_ASSUME_PRIME),
                 ): bool,
             }
         )

@@ -53,7 +53,8 @@
               "amazon_max_items_per_term": "Results fetched per item (cost: about $0.001 each)",
               "amazon_exclude_terms": "Skip titles containing (comma separated; clear to disable)",
               "amazon_skip_sponsored": "Skip sponsored results",
-              "amazon_flag_shipping": "Flag that delivery or Prime may apply"
+              "amazon_flag_shipping": "Flag that delivery or Prime may apply",
+              "amazon_assume_prime": "Assume free delivery (I have Prime)"
             }
           }
         }

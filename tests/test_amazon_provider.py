@@ -12,7 +12,9 @@ from homeassistant.core import HomeAssistant
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.au_grocery_compare.const import (
+    AMAZON_PRIME_NOTE,
     AMAZON_SHIPPING_NOTE,
+    CONF_AMAZON_ASSUME_PRIME,
     CONF_AMAZON_EXCLUDE_TERMS,
     CONF_AMAZON_FLAG_SHIPPING,
     CONF_AMAZON_MAX_ITEMS,
@@ -25,7 +27,7 @@ from custom_components.au_grocery_compare.const import (
     DOMAIN,
     SERVICE_REFRESH_PRICES,
 )
-from custom_components.au_grocery_compare.models import RetailerId
+from custom_components.au_grocery_compare.models import ProductCandidate, RetailerId
 from custom_components.au_grocery_compare.providers import AmazonProvider, RetailerThrottler
 from custom_components.au_grocery_compare.providers.amazon import (
     is_relevant,
@@ -140,6 +142,41 @@ async def test_amazon_filters_noise_sponsored_and_dedupes_and_flag_can_be_off() 
     assert {c.shipping_note for c in result.candidates} == {""}
 
 
+async def test_amazon_assume_prime_drops_delivery_flag_and_adds_prime_note() -> None:
+    """With Prime assumed, no '+ delivery' note remains and a Prime note is set instead."""
+    rows = [{"keyword": "milk", "asin": "A1", "title": "Full Cream Milk 1L", "price": 2.0}]
+    async with aiohttp.ClientSession() as session:
+        with aioresponses() as mocked:
+            mocked.post(APIFY_RE, payload=rows)
+            provider = AmazonProvider(
+                session,
+                "gio21~amazon-search",
+                TOKEN,
+                assume_prime=True,
+                throttler=RetailerThrottler(0.0),
+            )
+            result = await provider.search("milk", "2000", 5)
+    (cand,) = result.candidates
+    assert cand.shipping_note == ""
+    assert cand.prime_note == AMAZON_PRIME_NOTE
+    assert cand.price_aud == 2.0
+    assert ProductCandidate.from_dict(cand.to_dict()).prime_note == AMAZON_PRIME_NOTE
+
+
+async def test_amazon_prime_is_off_by_default() -> None:
+    """Default provider keeps the delivery flag and no Prime note."""
+    rows = [{"keyword": "milk", "asin": "A1", "title": "Full Cream Milk 1L", "price": 2.0}]
+    async with aiohttp.ClientSession() as session:
+        with aioresponses() as mocked:
+            mocked.post(APIFY_RE, payload=rows)
+            provider = AmazonProvider(
+                session, "gio21~amazon-search", TOKEN, throttler=RetailerThrottler(0.0)
+            )
+            result = await provider.search("milk", "2000", 5)
+    assert result.candidates[0].shipping_note == AMAZON_SHIPPING_NOTE
+    assert result.candidates[0].prime_note == ""
+
+
 async def test_amazon_without_token_reports_auth_error_without_a_request() -> None:
     """A missing token is a clear status, never a request."""
     async with aiohttp.ClientSession() as session:
@@ -220,3 +257,7 @@ async def test_amazon_is_off_by_default_and_never_used_for_typeahead(hass: HomeA
     )
     assert RetailerId.AMAZON in coordinator.enabled_stores
     assert coordinator.build_direct_provider(RetailerId.AMAZON).supports_native_search is False
+    assert coordinator.build_direct_provider(RetailerId.AMAZON)._assume_prime is False
+
+    coordinator.entry = _entry(["amazon", "aldi"], **{CONF_AMAZON_ASSUME_PRIME: True})
+    assert coordinator.build_direct_provider(RetailerId.AMAZON)._assume_prime is True
