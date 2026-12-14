@@ -407,8 +407,8 @@ assert.ok(!ui.html().includes("options-backdrop"), "main card stays uncluttered"
 ui.$("#btn-store-options").fire("click");
 assert.ok(ui.$("#options-backdrop"));
 assert.equal(ui.$("#opt-postcode").value, "2000");
-assert.equal(ui.$$("[data-opt-enabled]").length, 3);
-assert.equal(ui.$$("[data-opt-field]").length, 18);
+assert.equal(ui.$$("[data-opt-enabled]").length, 4);
+assert.equal(ui.$$("[data-opt-field]").length, 24);
 assert.ok(!/token|apify|byo_/i.test(ui.card.shadowRoot.innerHTML.split('id="options-backdrop"')[1]
   .replace(/<p class="opt-note">.*?<\\/p>/s, "")), "no provider or secret inputs");
 

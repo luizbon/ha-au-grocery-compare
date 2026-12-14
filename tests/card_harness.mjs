@@ -84,7 +84,7 @@ export const basePayload = () => ({
   postcode: "2000",
   enabled_stores: ["woolworths", "coles", "aldi"],
   ranking_mode: "unit_price",
-  store_discounts: Object.fromEntries(["woolworths", "coles", "aldi"].map((id) => [id, {
+  store_discounts: Object.fromEntries(["woolworths", "coles", "aldi", "amazon"].map((id) => [id, {
     always_on_discount_pct: 0, monthly_discount_pct: 0, cap_aud: 50,
     min_basket_aud: 150, min_savings_aud: 10, reset_day: 1,
   }])),
