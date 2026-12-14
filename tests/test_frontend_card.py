@@ -67,7 +67,7 @@ class FakeShadowRoot {{
 }}
 
 class FakeHTMLElement {{
-  constructor() {{ this._shadow = null; }}
+  constructor() {{ this._shadow = null; this.style = {{ setProperty() {{}} }}; }}
   attachShadow() {{ this._shadow = new FakeShadowRoot(); return this._shadow; }}
   get shadowRoot() {{ return this._shadow; }}
 }}
@@ -537,6 +537,23 @@ pending.at(-1).resolve(row("Late bread"));
 await sleep(5);
 assert.ok(!ui.html().includes("Late bread"));
 assert.ok(!ui.html().includes('class="suggest-list"'));
+""")
+
+
+def test_result_image_size_is_configurable_and_clamped() -> None:
+    """The image_size card option drives the thumbnail CSS variable, with a larger default."""
+    _run_card_scenario("""
+const ui = await mountCard(CARD);
+const size = () => ui.card.styleProps["--agc-result-image-size"];
+assert.equal(size(), "64px", "default is larger than the old 36px");
+ui.card.setConfig({ image_size: 90 });
+assert.equal(size(), "90px");
+ui.card.setConfig({ image_size: 5 });
+assert.equal(size(), "32px", "clamped to minimum");
+ui.card.setConfig({ image_size: 999 });
+assert.equal(size(), "120px", "clamped to maximum");
+ui.card.setConfig({ image_size: "bad" });
+assert.equal(size(), "64px");
 """)
 
 

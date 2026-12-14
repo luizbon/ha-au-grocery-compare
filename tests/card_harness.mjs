@@ -71,6 +71,8 @@ class FakeElement {
 }
 
 globalThis.HTMLElement = class {
+  styleProps = {};
+  style = { setProperty: (key, value) => { this.styleProps[key] = value; } };
   attachShadow() { this.shadowRoot = new FakeElement(); return this.shadowRoot; }
 };
 

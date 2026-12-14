@@ -8,6 +8,9 @@ const CARD_VERSION = "0.4.0";
 const SUGGEST_MIN_CHARS = 3;
 const SUGGEST_DEBOUNCE_MS = 450;
 const SUGGEST_LIMIT = 8;
+const IMAGE_SIZE_DEFAULT = 64;
+const IMAGE_SIZE_MIN = 32;
+const IMAGE_SIZE_MAX = 120;
 
 // [key, label, min, max, step] — limits mirror the server's validation.
 const DISCOUNT_FIELDS = [
@@ -266,7 +269,17 @@ class AuGroceryCompareCard extends HTMLElement {
 
   setConfig(config) {
     this._config = config || {};
+    this._applyImageSize();
     this._render();
+  }
+
+  // Card option `image_size` (px) controls search-result thumbnails; clamped to a sane range.
+  _applyImageSize() {
+    const raw = Number(this._config?.image_size);
+    const size = Number.isFinite(raw) && raw > 0
+      ? Math.min(IMAGE_SIZE_MAX, Math.max(IMAGE_SIZE_MIN, Math.round(raw)))
+      : IMAGE_SIZE_DEFAULT;
+    this.style.setProperty("--agc-result-image-size", `${size}px`);
   }
 
   getCardSize() {
@@ -2034,7 +2047,7 @@ class AuGroceryCompareCard extends HTMLElement {
           gap: 10px;
           width: 100%;
           min-height: 52px;
-          padding: 7px 10px;
+          padding: 8px 10px;
           border: none;
           border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.16));
           background: transparent;
@@ -2070,8 +2083,10 @@ class AuGroceryCompareCard extends HTMLElement {
         .suggest-thumb .store-dot { position: absolute; right: -2px; bottom: -2px; }
         .suggest-img {
           display: block;
-          width: 36px;
-          height: 36px;
+          width: var(--agc-result-image-size, 64px);
+          height: var(--agc-result-image-size, 64px);
+          max-width: 30vw;
+          max-height: 30vw;
           border-radius: 8px;
           object-fit: contain;
           background: var(--secondary-background-color, rgba(128,128,128,0.1));
