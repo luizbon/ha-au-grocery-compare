@@ -290,6 +290,7 @@ def test_options_translations_match_the_single_step(filename: str) -> None:
         "amazon_exclude_terms",
         "amazon_skip_sponsored",
         "amazon_flag_shipping",
+        "amazon_assume_prime",
     }
     assert set(options["error"]) == {
         "invalid_apify_actor",

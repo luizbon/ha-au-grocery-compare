@@ -17,7 +17,9 @@ from typing import Any
 import aiohttp
 
 from ..const import (
+    AMAZON_PRIME_NOTE,
     AMAZON_SHIPPING_NOTE,
+    DEFAULT_AMAZON_ASSUME_PRIME,
     DEFAULT_AMAZON_DOMAIN,
     DEFAULT_AMAZON_EXCLUDE_TERMS,
     DEFAULT_AMAZON_FLAG_SHIPPING,
@@ -104,6 +106,7 @@ class AmazonProvider(ApifyProvider):
         exclude_terms: str | list[str] | tuple[str, ...] | None = DEFAULT_AMAZON_EXCLUDE_TERMS,
         skip_sponsored: bool = DEFAULT_AMAZON_SKIP_SPONSORED,
         flag_shipping: bool = DEFAULT_AMAZON_FLAG_SHIPPING,
+        assume_prime: bool = DEFAULT_AMAZON_ASSUME_PRIME,
         throttler: RetailerThrottler | None = None,
         timeout_seconds: float = float(DEFAULT_EXTERNAL_TIMEOUT_SECONDS),
     ) -> None:
@@ -120,6 +123,7 @@ class AmazonProvider(ApifyProvider):
         self._exclude = parse_exclude_terms(exclude_terms)
         self._skip_sponsored = skip_sponsored
         self._flag_shipping = flag_shipping
+        self._assume_prime = assume_prime
 
     def _max_items(self, terms: list[str], limit: int) -> int:
         return min(self._per_term * len(terms), MAX_BATCH_ITEMS)
@@ -170,7 +174,12 @@ class AmazonProvider(ApifyProvider):
                     image_url=str(image) if image else None,
                     product_url=str(url) if url else None,
                     source="apify",
-                    shipping_note=AMAZON_SHIPPING_NOTE if self._flag_shipping else "",
+                    shipping_note=(
+                        AMAZON_SHIPPING_NOTE
+                        if self._flag_shipping and not self._assume_prime
+                        else ""
+                    ),
+                    prime_note=AMAZON_PRIME_NOTE if self._assume_prime else "",
                     fetched_at=str(item.get("scrapedAt") or fetched_at),
                 )
             )

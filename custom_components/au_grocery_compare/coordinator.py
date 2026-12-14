@@ -23,6 +23,7 @@ from .const import (
     BYO_MODE_NONE,
     BYO_MODE_OVERRIDE,
     CONF_AMAZON_ACTOR_ID,
+    CONF_AMAZON_ASSUME_PRIME,
     CONF_AMAZON_DOMAIN,
     CONF_AMAZON_EXCLUDE_TERMS,
     CONF_AMAZON_FLAG_SHIPPING,
@@ -48,6 +49,7 @@ from .const import (
     CONF_STORE_DISCOUNTS,
     CONF_THROTTLE_SECONDS,
     DEFAULT_AMAZON_ACTOR_ID,
+    DEFAULT_AMAZON_ASSUME_PRIME,
     DEFAULT_AMAZON_DOMAIN,
     DEFAULT_AMAZON_EXCLUDE_TERMS,
     DEFAULT_AMAZON_FLAG_SHIPPING,
@@ -272,6 +274,7 @@ class GroceryCompareCoordinator(DataUpdateCoordinator[BasketSummary]):
             flag_shipping=bool(
                 self._get_opt(CONF_AMAZON_FLAG_SHIPPING, DEFAULT_AMAZON_FLAG_SHIPPING)
             ),
+            assume_prime=bool(self._get_opt(CONF_AMAZON_ASSUME_PRIME, DEFAULT_AMAZON_ASSUME_PRIME)),
             throttler=self._throttlers[RetailerId.AMAZON],
             timeout_seconds=self.external_timeout_seconds,
         )

@@ -126,6 +126,7 @@ class ProductCandidate:
     promo_text: str = ""
     promo_ends_at: str | None = None
     shipping_note: str = ""
+    prime_note: str = ""
 
     @property
     def effective_price_aud(self) -> float:
@@ -176,6 +177,7 @@ class ProductCandidate:
             "promo_text": self.promo_text,
             "promo_ends_at": self.promo_ends_at,
             "shipping_note": self.shipping_note,
+            "prime_note": self.prime_note,
         }
 
     @classmethod
@@ -206,6 +208,7 @@ class ProductCandidate:
             promo_text=str(data.get("promo_text") or ""),
             promo_ends_at=data.get("promo_ends_at"),
             shipping_note=str(data.get("shipping_note") or ""),
+            prime_note=str(data.get("prime_note") or ""),
         )
 
 

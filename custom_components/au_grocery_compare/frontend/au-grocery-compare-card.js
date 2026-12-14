@@ -3,7 +3,7 @@
  * Zero-build ES module Web Component styled with Home Assistant CSS theme tokens.
  */
 
-const CARD_VERSION = "0.5.0";
+const CARD_VERSION = "0.5.1";
 
 const SUGGEST_MIN_CHARS = 3;
 const SUGGEST_DEBOUNCE_MS = 450;
@@ -1451,9 +1451,10 @@ class AuGroceryCompareCard extends HTMLElement {
               : "",
             unitText,
             cand.shipping_note ? "+ delivery" : "",
+            cand.prime_note ? "Prime" : "",
             cand.source === "cache" ? "Cached" : "",
           ]
-        : [cand.name, unitText, cand.shipping_note ? "+ delivery" : "", cand.source === "cache" ? "Cached" : ""];
+        : [cand.name, unitText, cand.shipping_note ? "+ delivery" : "", cand.prime_note ? "Prime" : "", cand.source === "cache" ? "Cached" : ""];
       subText = parts.filter(Boolean).map(escapeHtml).join(" · ");
     } else if (isChecking) {
       subText = `Checking ${escapeHtml(this._formatStoreNames(searching))}…`;
@@ -1748,6 +1749,7 @@ class AuGroceryCompareCard extends HTMLElement {
                   ${special ? `<span class="special-badge">${special}</span>` : ""}
                   ${cand.source === "cache" ? `<span class="cache-badge">Cached</span>` : ""}
                   ${cand.shipping_note ? `<span class="cache-badge" title="${escapeHtml(cand.shipping_note)}">+ delivery</span>` : ""}
+                  ${cand.prime_note ? `<span class="cache-badge" title="${escapeHtml(cand.prime_note)}">Prime</span>` : ""}
                   ${isWin ? `<span class="win-badge">${winnerLabel}</span>` : ""}
                 </div>
               </button>

@@ -88,7 +88,7 @@ type: custom:au-grocery-compare-card
 title: AU Grocery Compare
 ```
 
-*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.5.0` as a JavaScript module resource.)*
+*(If your dashboard uses YAML resource mode rather than storage mode, manually add `/au_grocery_compare/au-grocery-compare-card.js?v=0.5.1` as a JavaScript module resource.)*
 
 ---
 
@@ -188,6 +188,7 @@ Amazon AU sells many pantry and grocery items. It is **off by default**: enable 
 - **Grocery filtering:** the Actor returns no category, so results are filtered by relevance to your search words, an editable **skip titles containing** list (defaults remove cases, chargers, toys, supplements and similar), and optionally sponsored rows.
 - **Unit price:** read from the title where it states a size or multipack (for example `1 Litre (Pack of 3)` becomes `$2.20 / L`); items without a stated size are ranked by pack price only.
 - **Delivery and Prime:** the Actor does not report Prime or delivery fees, so prices exclude delivery and are labelled **+ delivery** (switch off with **Flag that delivery or Prime may apply**). Amazon's sale or list price is not shown as a special.
+- **Assume free delivery (I have Prime):** off by default. When on, Amazon prices are treated as delivered free, so the **+ delivery** flag is dropped and a small **Prime** note is shown instead; the prices are compared with the other stores exactly as before. Set it under Options → **Amazon AU**. Previously cached Amazon results update on their next refresh.
 
 ## Set up Apify
 

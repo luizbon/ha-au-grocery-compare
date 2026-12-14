@@ -261,7 +261,7 @@ card._render();
 assert.ok(card.shadowRoot.innerHTML.includes("— left"), "shop progress must display em-dash left when remaining items are unmatched");
 
 // 5. Apify provider health badge & version check
-assert.equal(mod.CARD_VERSION, "0.5.0", "CARD_VERSION must be bumped to 0.5.0");
+assert.equal(mod.CARD_VERSION, "0.5.1", "CARD_VERSION must be bumped to 0.5.1");
 card._state.provider_health.woolworths = {{
   retailer: "woolworths",
   status: "ok",
@@ -554,6 +554,33 @@ ui.card.setConfig({ image_size: 999 });
 assert.equal(size(), "120px", "clamped to maximum");
 ui.card.setConfig({ image_size: "bad" });
 assert.equal(size(), "64px");
+""")
+
+
+def test_amazon_candidate_shows_delivery_flag_or_prime_note() -> None:
+    """Candidates flagged shipping_note show '+ delivery'; prime_note shows 'Prime' instead."""
+    _run_card_scenario("""
+const ui = await mountCard(CARD);
+const amz = (extra) => ({ retailer: "amazon", product_id: "A1", name: "Milk 1L", pack_size_text: "1L", price_aud: 2, effective_price_aud: 2, unit_price_display: "$2.00 / L", in_stock: true, source: "apify", ...extra });
+const render = (extra) => {
+  ui.push({
+    ...basePayload(),
+    enabled_stores: ["amazon", "aldi"],
+    items: [{
+      uid: "a", name: "milk", search_query: "milk", normalized_query: "milk", quantity: 1, bought: false,
+      selected_store: "amazon", matches: { amazon: amz(extra) }, candidates: { amazon: [amz(extra)] },
+      pinned: {}, searching_stores: [], pending_lookup: false,
+    }],
+    summary: { total_active_items: 1, unmatched_count: 0, store_totals_aud: { amazon: 2 }, store_matched_counts: { amazon: 1 } },
+  });
+  ui.card._activeTab = "compare";
+  ui.card._render();
+  return ui.html();
+};
+let html = render({ shipping_note: "Delivery or Prime may apply" });
+assert.ok(html.includes("+ delivery") && !html.includes(">Prime<"), "flag shown, no Prime note");
+html = render({ prime_note: "Delivery treated as free (Prime)" });
+assert.ok(html.includes(">Prime<") && !html.includes("+ delivery"), "Prime note replaces delivery flag");
 """)
 
 
